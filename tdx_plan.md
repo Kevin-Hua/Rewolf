@@ -132,6 +132,22 @@ CWA_API_KEY="填入自己的 API Key"
 
 不要提交、分享或記錄實際憑證。執行 `npm run dev` 啟動網站；未設定相應憑證時，相關查詢會顯示錯誤。`npm test` 執行測試，`npm run build` 執行型別檢查及正式建置，`npm run preview` 預覽建置結果。
 
+### 透過 GitHub 自動部署
+
+1. 將專案推送至自己的 GitHub 儲存庫；確認 `.dev.vars` 和實際憑證沒有提交。
+2. 在 Cloudflare 控制台選擇 **Workers & Pages → Create application → GitHub**，授權 Cloudflare 存取此儲存庫，並選擇要連接的儲存庫。
+3. 設定正式部署分支、根目錄及以下命令：
+   - Worker 名稱：`kvh-rewolf`，須與 `wrangler.jsonc` 的 `name` 一致。
+   - Root directory：儲存庫根目錄（留空）。
+   - Build command：`npm run build`。
+   - Deploy command：`npx wrangler deploy`。不要使用 `npm run deploy` 作為這裡的部署命令，因為該指令也會建置，造成重複建置。
+4. 選擇 **Save and Deploy**。先確認實際暴露範圍並設定 `/api/*` 限流及濫用防護，再在 Worker 的 **Settings → Variables & Secrets** 新增 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET` 和 `CWA_API_KEY`，並以 Secret 類型保存。它們是 Worker 執行時的機密，不是 Build variables；不需將本機 `.dev.vars` 上傳。
+5. 確認部署紀錄和測試結果。之後推送到正式分支會觸發自動建置及部署；其他分支的預覽設定依 Cloudflare 專案設定而定。如連接現有 Worker，改由該 Worker 的 **Settings → Builds → Connect** 選擇儲存庫。
+
+首次部署後網站可能已可透過 `workers.dev` 存取；先確認實際暴露範圍並設定 `/api/*` 限流及濫用防護，再設定正式憑證或對外分享。Workers Builds 免費方案目前每月提供 3,000 分鐘建置時間；Worker 執行額度另計，實際額度以 [Cloudflare 文件](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/)為準。
+
+### 手動部署（替代方式）
+
 1. 在 Cloudflare 帳戶確認 Workers Free、部署網域與各服務的最新額度；建立帳戶或啟用功能的要求以 Cloudflare 當時規定為準。
 2. 透過 `npx wrangler login` 登入自己的帳戶。分別執行 `npx wrangler secret put TDX_CLIENT_ID`、`npx wrangler secret put TDX_CLIENT_SECRET`、`npx wrangler secret put CWA_API_KEY`，依互動提示安全輸入值，不要寫在指令或版本控制中。
 3. 執行 `npm run deploy`；此指令先建置，再透過 Wrangler 部署 Worker 與靜態網站。部署前可使用 `npm run build` 和 `npx wrangler deploy --dry-run` 檢查打包結果。
@@ -146,5 +162,7 @@ CWA_API_KEY="填入自己的 API Key"
 - [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 - [Cloudflare Workers 限制](https://developers.cloudflare.com/workers/platform/limits/)
 - [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+- [Workers Builds 與 Git 整合](https://developers.cloudflare.com/workers/ci-cd/builds/)
+- [Workers Builds 設定](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 - [TDX 運輸資料流通服務平臺](https://tdx.transportdata.tw/)
 - [中央氣象署開放資料](https://opendata.cwa.gov.tw/)
