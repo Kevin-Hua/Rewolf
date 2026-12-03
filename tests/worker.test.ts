@@ -59,4 +59,131 @@ describe('Workers API', () => {
     expect(await second.json()).toMatchObject({ data: [{ name: '紅5' }] });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects an incomplete backup pair even when a cached result exists', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => Response.json({ data: [] }) } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/rail/stations'), {
+      TDX_CLIENT_ID: 'primary', TDX_CLIENT_SECRET: 'secret', TDX_CLIENT_ID_2: 'incomplete',
+    }, { waitUntil() {} });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'TDX 第 3 組憑證設定不完整。' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('falls back after an authentication rejection and reuses the backup token', async () => {
+    const tokenIds: string[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/token')) {
+        const id = (init?.body as URLSearchParams).get('client_id') ?? '';
+        tokenIds.push(id);
+        return id === 'primary' ? new Response(null, { status: 401 })
+          : Response.json({ access_token: 'backup-token', expires_in: 300 });
+      }
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer backup-token');
+      return Response.json([]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put: async () => {} } });
+    const worker = (await import('../src/worker/index')).default;
+    const env = {
+      TDX_CLIENT_ID: 'primary', TDX_CLIENT_SECRET: 'primary-secret',
+      TDX_CLIENT_ID_1: 'backup', TDX_CLIENT_SECRET_1: 'backup-secret',
+    };
+    const ctx = { waitUntil() {} };
+    const first = await worker.fetch(new Request('https://example.test/api/rail/stations'), env, ctx);
+    const second = await worker.fetch(new Request('https://example.test/api/rail/stations'), env, ctx);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(tokenIds).toEqual(['primary', 'backup', 'primary']);
+  });
+
+  it('falls back on API rate limiting and returns 429 when all credentials are limited', async () => {
+    let limitBackup = false;
+    const used: string[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/token')) {
+        const id = (init?.body as URLSearchParams).get('client_id');
+        return Response.json({ access_token: `${id}-token`, expires_in: 300 });
+      }
+      const token = new Headers(init?.headers).get('Authorization') ?? '';
+      used.push(token);
+      return token === 'Bearer primary-token' || limitBackup
+        ? new Response(null, { status: 429 }) : Response.json([]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put: async () => {} } });
+    const worker = (await import('../src/worker/index')).default;
+    const env = {
+      TDX_CLIENT_ID: 'primary', TDX_CLIENT_SECRET: 'primary-secret',
+      TDX_CLIENT_ID_1: 'backup', TDX_CLIENT_SECRET_1: 'backup-secret',
+    };
+    const ctx = { waitUntil() {} };
+    expect((await worker.fetch(new Request('https://example.test/api/rail/stations'), env, ctx)).status).toBe(200);
+    limitBackup = true;
+    const response = await worker.fetch(new Request('https://example.test/api/rail/stations'), env, ctx);
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: 'TDX 目前請求過多，請稍後再試。' });
+    expect(used).toEqual(['Bearer primary-token', 'Bearer backup-token', 'Bearer primary-token', 'Bearer backup-token']);
+  });
+
+  it('discards a rejected primary token and retries the primary on the next request', async () => {
+    let primaryTokens = 0;
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/token')) {
+        const id = (init?.body as URLSearchParams).get('client_id');
+        return Response.json({ access_token: id === 'primary' ? `primary-${++primaryTokens}` : 'backup', expires_in: 300 });
+      }
+      const token = new Headers(init?.headers).get('Authorization');
+      return token === 'Bearer primary-1' ? new Response(null, { status: 401 }) : Response.json([]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put: async () => {} } });
+    const worker = (await import('../src/worker/index')).default;
+    const env = {
+      TDX_CLIENT_ID: 'primary', TDX_CLIENT_SECRET: 'primary-secret',
+      TDX_CLIENT_ID_1: 'backup', TDX_CLIENT_SECRET_1: 'backup-secret',
+    };
+    const ctx = { waitUntil() {} };
+    expect((await worker.fetch(new Request('https://example.test/api/rail/stations'), env, ctx)).status).toBe(200);
+    expect((await worker.fetch(new Request('https://example.test/api/rail/stations'), env, ctx)).status).toBe(200);
+    expect(primaryTokens).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it('falls back if the token endpoint rate-limits the primary', async () => {
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/token')) {
+        const id = (init?.body as URLSearchParams).get('client_id');
+        return id === 'primary' ? new Response(null, { status: 429 })
+          : Response.json({ access_token: 'backup', expires_in: 300 });
+      }
+      return Response.json([]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put: async () => {} } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/rail/stations'), {
+      TDX_CLIENT_ID: 'primary', TDX_CLIENT_SECRET: 'primary-secret',
+      TDX_CLIENT_ID_1: 'backup', TDX_CLIENT_SECRET_1: 'backup-secret',
+    }, { waitUntil() {} });
+    expect(response.status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry unrelated upstream server errors with another credential', async () => {
+    const fetch = vi.fn(async (input: string | URL | Request) => String(input).includes('/token')
+      ? Response.json({ access_token: 'primary-token', expires_in: 300 }) : new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => undefined } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/rail/stations'), {
+      TDX_CLIENT_ID: 'primary', TDX_CLIENT_SECRET: 'primary-secret',
+      TDX_CLIENT_ID_1: 'backup', TDX_CLIENT_SECRET_1: 'backup-secret',
+    }, { waitUntil() {} });
+    expect(response.status).toBe(502);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });

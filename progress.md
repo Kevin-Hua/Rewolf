@@ -4,7 +4,7 @@ TDX／CWA 需求見 [tdx_plan.md](./tdx_plan.md)，Jira4 規劃見 [jira4_plan.m
 
 ## 目前狀態
 
-Jira4 已暫停；TDX／CWA 第一版已實作並以模擬資料測試。首頁和交通／氣象公開，雨量站對應距離上限為 10 公里。已透過 GitHub 部署至 Cloudflare Workers；尚未設定真實憑證或驗證真實上游 API。
+Jira4 已暫停；TDX／CWA 第一版已實作並以模擬資料測試。首頁和交通／氣象公開，雨量站對應距離上限為 10 公里。已透過 GitHub 部署至 Cloudflare Workers，並設定 TDX 與 CWA 生產環境憑證；真實 API 尚未全面驗收。
 
 ## TDX／CWA 規劃
 
@@ -21,6 +21,9 @@ Jira4 已暫停；TDX／CWA 第一版已實作並以模擬資料測試。首頁�
 - [x] 加入 Cloudflare Workers 與 GitHub 連線、自動部署及執行時機密設定說明。
 - [x] 連接 GitHub `Kevin-Hua/Rewolf` 的 `main` 分支，完成首次 Cloudflare 建置與部署；首頁可公開存取，未設定 TDX 憑證時 API 回應 503。
 - [x] 綁定自訂網域 `rewolf.36120312.xyz`，確認 HTTPS 首頁可存取。
+- [x] 設定 TDX 和 CWA 執行時機密；正式網站的台鐵站點及雨量站 API 均已以真實資料回應。
+- [x] 實作最多三組 TDX 備用憑證，於認證失敗或限流時依序切換；不完整的憑證組會明確報錯。
+- [ ] 將備用憑證安全設定至 Cloudflare，部署後驗證真實故障切換及來源使用規範。
 - [ ] 用真實憑證驗證 API 資料格式、來源額度及 Workers Free CPU 使用量。
 - [ ] 設定公開 API 的限流與濫用防護，完成真實資料驗收。
 - [ ] 更新 README：目前寫入權限遭拒，暫將使用與部署說明記錄於 TDX 計畫。

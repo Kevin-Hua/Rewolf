@@ -3,6 +3,12 @@ import { busRoutes, busStops, liveTrains, locations, metroTrains, obj, rainStati
 interface Env {
   TDX_CLIENT_ID?: string;
   TDX_CLIENT_SECRET?: string;
+  TDX_CLIENT_ID_1?: string;
+  TDX_CLIENT_SECRET_1?: string;
+  TDX_CLIENT_ID_2?: string;
+  TDX_CLIENT_SECRET_2?: string;
+  TDX_CLIENT_ID_3?: string;
+  TDX_CLIENT_SECRET_3?: string;
   CWA_API_KEY?: string;
 }
 
@@ -10,48 +16,83 @@ class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+class CredentialError extends ApiError {}
+interface Credential { id: string; secret: string }
+
 const cities = new Set([
   'Taipei', 'NewTaipei', 'Taoyuan', 'Taichung', 'Tainan', 'Kaohsiung', 'Keelung',
   'Hsinchu', 'HsinchuCounty', 'MiaoliCounty', 'ChanghuaCounty', 'NantouCounty',
   'YunlinCounty', 'ChiayiCounty', 'Chiayi', 'PingtungCounty', 'YilanCounty',
   'HualienCounty', 'TaitungCounty', 'KinmenCounty', 'PenghuCounty', 'LienchiangCounty',
 ]);
-let tokenCache: { id: string; token: string; expires: number } | undefined;
-let tokenPending: Promise<string> | undefined;
+const tokenCache = new Map<string, { token: string; expires: number }>();
+const credentialKey = (credential: Credential) => JSON.stringify([credential.id, credential.secret]);
 
-async function getToken(env: Env): Promise<string> {
-  if (!env.TDX_CLIENT_ID || !env.TDX_CLIENT_SECRET) throw new ApiError(503, '尚未設定 TDX API 憑證。');
-  if (tokenCache?.id === env.TDX_CLIENT_ID && tokenCache.expires > Date.now()) return tokenCache.token;
-  if (tokenPending) return tokenPending;
-  tokenPending = (async () => {
-    const body = new URLSearchParams({
-      grant_type: 'client_credentials', client_id: env.TDX_CLIENT_ID!, client_secret: env.TDX_CLIENT_SECRET!,
-    });
-    const response = await fetch('https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token', {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-      redirect: 'manual', signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) throw new ApiError(502, `TDX 認證失敗（HTTP ${response.status}）。`);
-    const data = obj(await response.json());
-    const token = text(data.access_token);
-    const seconds = Number(data.expires_in);
-    if (!token || !Number.isFinite(seconds) || seconds <= 0) throw new ApiError(502, 'TDX 認證回應無效。');
-    tokenCache = { id: env.TDX_CLIENT_ID!, token, expires: Date.now() + Math.max(0, seconds - 30) * 1000 };
-    return token;
-  })();
-  try { return await tokenPending; } finally { tokenPending = undefined; }
+function credentials(env: Env): Credential[] {
+  const pairs = [
+    [env.TDX_CLIENT_ID, env.TDX_CLIENT_SECRET],
+    [env.TDX_CLIENT_ID_1, env.TDX_CLIENT_SECRET_1],
+    [env.TDX_CLIENT_ID_2, env.TDX_CLIENT_SECRET_2],
+    [env.TDX_CLIENT_ID_3, env.TDX_CLIENT_SECRET_3],
+  ];
+  return pairs.flatMap(([id, secret], index) => {
+    const hasId = !!id?.trim();
+    const hasSecret = !!secret?.trim();
+    if (hasId !== hasSecret) throw new ApiError(503, `TDX 第 ${index + 1} 組憑證設定不完整。`);
+    return hasId && hasSecret && id && secret ? [{ id, secret }] : [];
+  });
+}
+
+async function getToken(credential: Credential): Promise<string> {
+  const key = credentialKey(credential);
+  const cached = tokenCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.token;
+  const body = new URLSearchParams({
+    grant_type: 'client_credentials', client_id: credential.id, client_secret: credential.secret,
+  });
+  const response = await fetch('https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+    redirect: 'manual', signal: AbortSignal.timeout(15000),
+  });
+  if (response.status === 429) throw new CredentialError(429, 'TDX 目前請求過多，請稍後再試。');
+  if ([400, 401, 403].includes(response.status)) throw new CredentialError(502, `TDX 認證失敗（HTTP ${response.status}）。`);
+  if (!response.ok) throw new ApiError(502, `TDX 認證服務失敗（HTTP ${response.status}）。`);
+  const data = obj(await response.json());
+  const token = text(data.access_token);
+  const seconds = Number(data.expires_in);
+  if (!token || !Number.isFinite(seconds) || seconds <= 0) throw new ApiError(502, 'TDX 認證回應無效。');
+  tokenCache.set(key, { token, expires: Date.now() + Math.max(0, seconds - 30) * 1000 });
+  return token;
 }
 
 async function tdx(env: Env, path: string): Promise<unknown> {
-  const token = await getToken(env);
-  const response = await fetch(`https://tdx.transportdata.tw/api/basic${path}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-    redirect: 'manual', signal: AbortSignal.timeout(20000),
-  });
-  if (response.status === 401) tokenCache = undefined;
-  if (response.status === 429) throw new ApiError(429, 'TDX 目前請求過多，請稍後再試。');
-  if (!response.ok) throw new ApiError(502, `TDX 服務失敗（HTTP ${response.status}）。`);
-  try { return await response.json(); } catch { throw new ApiError(502, 'TDX 回傳無效資料。'); }
+  const configured = credentials(env);
+  if (!configured.length) throw new ApiError(503, '尚未設定 TDX API 憑證。');
+  let lastError: CredentialError | undefined;
+  let rateLimited = false;
+  for (const credential of configured) {
+    try {
+      const token = await getToken(credential);
+      const response = await fetch(`https://tdx.transportdata.tw/api/basic${path}`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        redirect: 'manual', signal: AbortSignal.timeout(20000),
+      });
+      if (response.status === 401 || response.status === 403) {
+        const key = credentialKey(credential);
+        if (tokenCache.get(key)?.token === token) tokenCache.delete(key);
+        throw new CredentialError(502, `TDX 認證失敗（HTTP ${response.status}）。`);
+      }
+      if (response.status === 429) throw new CredentialError(429, 'TDX 目前請求過多，請稍後再試。');
+      if (!response.ok) throw new ApiError(502, `TDX 服務失敗（HTTP ${response.status}）。`);
+      try { return await response.json(); } catch { throw new ApiError(502, 'TDX 回傳無效資料。'); }
+    } catch (error) {
+      if (!(error instanceof CredentialError)) throw error;
+      lastError = error;
+      rateLimited ||= error.status === 429;
+    }
+  }
+  if (rateLimited) throw new ApiError(429, 'TDX 目前請求過多，請稍後再試。');
+  throw lastError ?? new ApiError(503, '尚未設定 TDX API 憑證。');
 }
 
 async function cwa(env: Env): Promise<unknown> {
@@ -162,6 +203,10 @@ const cacheParams: Record<string, string[]> = {
   '/api/metro/stations': ['operator'],
   '/api/metro/live': ['operator'],
 };
+const tdxPaths = new Set([
+  '/api/rail/stations', '/api/rail/trains', '/api/rail/live',
+  '/api/bus/routes', '/api/bus/stops', '/api/metro/stations', '/api/metro/live',
+]);
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -169,6 +214,7 @@ export default {
       if (request.method !== 'GET') throw new ApiError(405, '只支援 GET 請求。');
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/api/')) throw new ApiError(404, '找不到頁面。');
+      if (tdxPaths.has(url.pathname)) credentials(env);
       const cache = (caches as CacheStorage & { readonly default: Cache }).default;
       const keyUrl = new URL(url.origin + url.pathname);
       for (const name of cacheParams[url.pathname] ?? []) {

@@ -61,6 +61,8 @@ TDX 查詢頁仍可顯示相關地點的 CWA 雨量；首頁作為入口，不�
 
 Worker 使用 HTTPS 向 TDX 取得及更新 OAuth2 token，再呼叫交通資料 API；CWA 金鑰只由後端使用。不得把任何金鑰寫入程式碼、前端、版本控制或日誌，也不讀取或複製既有專案的 `.env`。
 
+TDX 支援主要憑證及最多三組備用憑證。每次來源請求優先使用主要組，遇到認證拒絕或 HTTP 429 時依序嘗試已設定的備用組；其他來源錯誤不切換。所有可用組皆失敗時回傳明確錯誤，每次新請求仍先嘗試主要組。各組 token 快取是 Worker 執行個體局部狀態，並非全域共享或全域限流。使用備用憑證必須符合 TDX 帳戶與 API 使用規範，不應用於繞過服務限制。
+
 既有 CWA 程式有停用 TLS 憑證驗證的寫法；新系統**不得沿用**，必須驗證 TLS，連線失敗時明確顯示錯誤。
 
 ## 資料流程與快取
@@ -127,8 +129,16 @@ Worker 使用 HTTPS 向 TDX 取得及更新 OAuth2 token，再呼叫交通資料
 ```dotenv
 TDX_CLIENT_ID="填入自己的 Client ID"
 TDX_CLIENT_SECRET="填入自己的 Client Secret"
+TDX_CLIENT_ID_1=""
+TDX_CLIENT_SECRET_1=""
+TDX_CLIENT_ID_2=""
+TDX_CLIENT_SECRET_2=""
+TDX_CLIENT_ID_3=""
+TDX_CLIENT_SECRET_3=""
 CWA_API_KEY="填入自己的 API Key"
 ```
+
+備用組可保持空白；如設定其中一項，必須同時設定同組 ID 和 Secret，否則 TDX 查詢會顯示設定錯誤，即使已有快取也不例外。正式環境在 Cloudflare Worker 的 **Settings → Variables & Secrets** 將需要的每組 ID 和 Secret 都設為 Secret；不使用的組無須新增。預覽環境有獨立的機密設定。
 
 不要提交、分享或記錄實際憑證。執行 `npm run dev` 啟動網站；未設定相應憑證時，相關查詢會顯示錯誤。`npm test` 執行測試，`npm run build` 執行型別檢查及正式建置，`npm run preview` 預覽建置結果。
 
@@ -155,7 +165,7 @@ CWA_API_KEY="填入自己的 API Key"
 
 第一版只使用 Workers 與靜態資產，不需要 D1、KV、R2、Queues 或排程。免費方案有請求、CPU 等限制，不保證所有流量均免費；升級、額外產品或超額可能產生成本。Workers Cache API 是資料中心局部快取，不是全域快取或限流機制；快取失效及多地請求仍可能增加上游流量。
 
-目前已用模擬資料測試，但尚未以真實憑證驗證上游回應、免費方案 CPU／額度或實際部署，不能保證正式服務可用。
+網站已部署，台鐵站點及雨量站 API 已以真實憑證取得資料；其他資料來源、備用憑證切換及免費方案 CPU／額度仍需實際驗證，不能保證正式服務可用。
 
 ## 官方參考
 
