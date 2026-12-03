@@ -52,6 +52,7 @@ function App() {
         <a href="/" aria-current={page === 'home' ? 'page' : undefined} onClick={e => { e.preventDefault(); navigate('home'); }}>首頁</a>
         <a href="/tdx" aria-current={page === 'tdx' ? 'page' : undefined} onClick={e => { e.preventDefault(); navigate('tdx'); }}>交通</a>
         <a href="/cwa" aria-current={page === 'cwa' ? 'page' : undefined} onClick={e => { e.preventDefault(); navigate('cwa'); }}>雨量</a>
+        <a href="/knews">新聞</a>
       </nav>
       <label className="theme-picker">主題
         <select aria-label="選擇主題" value={theme} onChange={event => setTheme(event.target.value as Theme)}>
