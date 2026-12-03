@@ -65,18 +65,32 @@ export function busRoutes(data: unknown): BusRoute[] {
   }).filter(route => route.name);
 }
 
-export function busStops(stopsData: unknown, etaData: unknown): BusStop[] {
-  const eta = arr(etaData).map(obj);
+export function busStops(stopsData: unknown, etaData: unknown, routeName: string): BusStop[] {
+  const eta = arr(etaData).map(obj).filter(item => name(item.RouteName) === routeName);
   return arr(stopsData).flatMap(raw => {
     const direction = obj(raw);
+    if (name(direction.RouteName) !== routeName) return [];
     const dir = number(direction.Direction) ?? 0;
+    const subRouteUid = text(direction.SubRouteUID);
+    const rawSubRouteName = name(direction.SubRouteName);
+    const subRouteName = rawSubRouteName || '未提供子路線';
+    const subRouteId = subRouteUid ? `uid:${subRouteUid}` : `name:${subRouteName}`;
+    const routeUid = text(direction.RouteUID);
     return arr(direction.Stops).map(rawStop => {
       const stop = obj(rawStop);
-      const match = eta.find(item => text(item.StopUID) === text(stop.StopUID) && number(item.Direction) === dir);
+      const candidates = eta.filter(item => text(item.StopUID) === text(stop.StopUID)
+        && number(item.Direction) === dir && (!routeUid || !text(item.RouteUID) || text(item.RouteUID) === routeUid));
+      const specific = candidates.find(item => {
+        const etaUid = text(item.SubRouteUID);
+        if (subRouteUid && etaUid) return subRouteUid === etaUid;
+        return !!rawSubRouteName && name(item.SubRouteName) === rawSubRouteName;
+      });
+      const match = specific || candidates.find(item => !text(item.SubRouteUID) && !name(item.SubRouteName));
       return {
         id: text(stop.StopUID), name: name(stop.StopName), sequence: number(stop.StopSequence) ?? 0,
-        direction: dir, ...coordinates(stop.StopPosition),
+        direction: dir, subRouteId, subRouteName, ...coordinates(stop.StopPosition),
         etaSeconds: number(match?.EstimateTime), status: number(match?.StopStatus),
+        etaScope: match ? specific ? 'subroute' as const : 'route' as const : null,
       };
     });
   }).filter(stop => stop.id && stop.name).sort((a, b) => a.direction - b.direction || a.sequence - b.sequence);

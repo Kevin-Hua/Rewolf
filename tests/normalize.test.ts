@@ -15,10 +15,33 @@ describe('交通資料轉換', () => {
     ]);
   });
 
-  it('matches bus ETAs by stop and direction and preserves missing location', () => {
-    const stops = [{ Direction: 0, Stops: [{ StopUID: 'A', StopName: { Zh_tw: '車站' }, StopSequence: 1 }] }];
-    const eta = [{ Direction: 1, StopUID: 'A', EstimateTime: 30 }, { Direction: 0, StopUID: 'A', EstimateTime: 120 }];
-    expect(busStops(stops, eta)[0]).toMatchObject({ name: '車站', etaSeconds: 120, lat: null, lon: null });
+  it('separates exact bus routes and subroutes and matches the most specific ETA', () => {
+    const stop = { StopUID: 'A', StopName: { Zh_tw: '車站' }, StopSequence: 1 };
+    const group = (route: string, sub: string, direction: number) => ({
+      RouteName: { Zh_tw: route }, RouteUID: 'route-5', SubRouteUID: sub,
+      SubRouteName: { Zh_tw: sub }, Direction: direction, Stops: [stop],
+    });
+    const stops = [group('紅50', 'other', 0), group('紅5', 'main', 0), group('紅5', 'branch', 0), group('紅5', 'main', 1)];
+    const eta = [
+      { RouteName: { Zh_tw: '紅50' }, Direction: 0, StopUID: 'A', EstimateTime: 5 },
+      { RouteName: { Zh_tw: '紅5' }, RouteUID: 'another-route', Direction: 0, StopUID: 'A', EstimateTime: 10 },
+      { RouteName: { Zh_tw: '紅5' }, RouteUID: 'route-5', Direction: 0, StopUID: 'A', EstimateTime: 120 },
+      { RouteName: { Zh_tw: '紅5' }, RouteUID: 'route-5', SubRouteUID: 'branch', Direction: 0, StopUID: 'A', EstimateTime: 30 },
+    ];
+    expect(busStops(stops, eta, '紅5')).toMatchObject([
+      { subRouteId: 'uid:main', name: '車站', direction: 0, etaSeconds: 120, etaScope: 'route', lat: null, lon: null },
+      { subRouteId: 'uid:branch', direction: 0, etaSeconds: 30, etaScope: 'subroute' },
+      { subRouteId: 'uid:main', direction: 1, etaSeconds: null, etaScope: null },
+    ]);
+  });
+
+  it('does not use another subroute ETA and retains a named subroute without an ID', () => {
+    const stops = [{ RouteName: { Zh_tw: '紅5' }, SubRouteName: { Zh_tw: '支線' }, Direction: 0,
+      Stops: [{ StopUID: 'A', StopName: { Zh_tw: '車站' }, StopSequence: 1 }] }];
+    const eta = [{ RouteName: { Zh_tw: '紅5' }, SubRouteUID: 'other', Direction: 0, StopUID: 'A', EstimateTime: 30 }];
+    expect(busStops(stops, eta, '紅5')).toMatchObject([{ subRouteId: 'name:支線', etaSeconds: null, etaScope: null }]);
+    const namedEta = [...eta, { RouteName: { Zh_tw: '紅5' }, SubRouteName: { Zh_tw: '支線' }, Direction: 0, StopUID: 'A', EstimateTime: 60 }];
+    expect(busStops(stops, namedEta, '紅5')).toMatchObject([{ etaSeconds: 60, etaScope: 'subroute' }]);
   });
 
   it('matches metro stations with or without operator prefix', () => {

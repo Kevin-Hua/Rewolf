@@ -72,18 +72,23 @@ export function Bus() {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [route, setRoute] = useState('');
+  const [subRoute, setSubRoute] = useState('');
   const [selected, setSelected] = useState('');
   const searchParams = new URLSearchParams(query);
   const routeCity = searchParams.get('city') ?? city;
   const routeQuery = searchParams.get('q') ?? '';
   const routes = useApi<BusRoute[]>(query ? `/api/bus/routes?${params({ city: routeCity })}` : null);
   const stops = useApi<BusStop[]>(route ? `/api/bus/stops?${params({ city: routeCity, route })}` : null);
-  const selectedStop = stops.data?.find(stop => `${stop.direction}:${stop.id}` === selected) ?? null;
+  const subRoutes = [...new Map(stops.data?.map(stop => [stop.subRouteId, stop.subRouteName]) ?? []).entries()];
+  const activeSubRoute = subRoutes.some(([id]) => id === subRoute) ? subRoute
+    : subRoutes.find(([, name]) => name === route)?.[0] ?? subRoutes[0]?.[0] ?? '';
+  const visibleStops = stops.data?.filter(stop => stop.subRouteId === activeSubRoute) ?? [];
+  const selectedStop = visibleStops.find(stop => `${stop.direction}:${stop.id}:${stop.sequence}` === selected) ?? null;
   const matchingRoutes = routes.data?.filter(item => item.name.toLocaleLowerCase().includes(routeQuery.toLocaleLowerCase())).slice(0, 40);
   return <div className="panel">
     <h2>公車到站</h2>
     <form className="controls" onSubmit={event => {
-      event.preventDefault(); setRoute(''); setSelected(''); setQuery(params({ city, q: search.trim() }));
+      event.preventDefault(); setRoute(''); setSubRoute(''); setSelected(''); setQuery(params({ city, q: search.trim() }));
     }}>
       <label>縣市<select value={city} onChange={e => setCity(e.target.value)}>{Object.entries(cities).map(([key, name]) =>
         <option value={key} key={key}>{name}</option>)}</select></label>
@@ -91,19 +96,25 @@ export function Bus() {
       <button>搜尋路線</button>
     </form>
     <Status loading={routes.loading} error={routes.error} />
-    {matchingRoutes && <label>選擇路線<select value={route} onChange={e => { setRoute(e.target.value); setSelected(''); }}>
+    {matchingRoutes && <label>選擇路線<select value={route} onChange={e => { setRoute(e.target.value); setSubRoute(''); setSelected(''); }}>
       <option value="">請選擇（最多顯示 40 筆，找到 {matchingRoutes.length} 筆）</option>{matchingRoutes.map((item, i) =>
         <option value={item.name} key={`${item.name}-${i}`}>{item.name} · {item.departure} → {item.destination}</option>)}
     </select></label>}
     <Status loading={stops.loading} error={stops.error} />
     {stops.data && <>
       <p className="footnote">資料取得時間：{time(stops.fetchedAt)}；預估到站依 TDX 即時資料。</p>
+      {subRoutes.length > 0 && <label>選擇子路線<select value={activeSubRoute} onChange={e => { setSubRoute(e.target.value); setSelected(''); }}>
+        {subRoutes.map(([id, name]) => <option value={id} key={id}>
+          {name}{subRoutes.filter(([, otherName]) => otherName === name).length > 1 ? ` (${id})` : ''}
+        </option>)}
+      </select></label>}
+      {visibleStops.some(stop => stop.etaScope === 'route') && <p className="footnote">部分到站資訊僅提供路線及方向，可能不是所選子路線的班車。</p>}
       {stops.data.length === 0 ? <p>沒有可用站序。</p> : <div className="table-wrap"><table>
         <thead><tr><th>方向</th><th>站序</th><th>站名</th><th>預估到站</th><th>雨量</th></tr></thead>
-        <tbody>{stops.data.map(stop => <tr key={`${stop.direction}:${stop.id}:${stop.sequence}`}>
+        <tbody>{visibleStops.map(stop => <tr key={`${stop.direction}:${stop.id}:${stop.sequence}`}>
           <td>{stop.direction === 0 ? '去程' : stop.direction === 1 ? '返程' : stop.direction}</td><td>{stop.sequence}</td>
           <td>{stop.name}</td><td>{busEta(stop)}</td>
-          <td><button className="small" type="button" onClick={() => setSelected(`${stop.direction}:${stop.id}`)}>查看</button></td>
+          <td><button className="small" type="button" onClick={() => setSelected(`${stop.direction}:${stop.id}:${stop.sequence}`)}>查看</button></td>
         </tr>)}</tbody>
       </table></div>}
       <NearbyRain location={selectedStop} />

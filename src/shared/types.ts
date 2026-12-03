@@ -36,8 +36,11 @@ export interface BusRoute {
 export interface BusStop extends Location {
   sequence: number;
   direction: number;
+  subRouteId: string;
+  subRouteName: string;
   etaSeconds: number | null;
   status: number | null;
+  etaScope: 'subroute' | 'route' | null;
 }
 
 export interface MetroTrain {

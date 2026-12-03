@@ -168,13 +168,14 @@ async function api(url: URL, env: Env): Promise<{ data: unknown; ttl: number }> 
     }
     case '/api/bus/stops': {
       const city = validCity(p.get('city') ?? '');
-      const route = validRoute(p.get('route') ?? '');
+      const routeName = p.get('route') ?? '';
+      const route = validRoute(routeName);
       const [stops, eta] = await Promise.all([
         tdx(env, `/v2/Bus/StopOfRoute/City/${city}/${route}?$format=JSON`),
         tdx(env, `/v2/Bus/EstimatedTimeOfArrival/City/${city}/${route}?$format=JSON`),
       ]);
       if (!Array.isArray(stops) || !Array.isArray(eta)) throw new ApiError(502, '公車資料格式不符。');
-      return { data: busStops(stops, eta), ttl: 60 };
+      return { data: busStops(stops, eta, routeName), ttl: 60 };
     }
     case '/api/metro/stations': {
       const operator = validOperator(p.get('operator') ?? '');
@@ -221,6 +222,7 @@ export default {
         const value = url.searchParams.get(name);
         if (value !== null) keyUrl.searchParams.set(name, value);
       }
+      if (url.pathname === '/api/bus/stops') keyUrl.searchParams.set('_schema', '2');
       const key = new Request(keyUrl.toString(), { method: 'GET' });
       const hit = await cache.match(key);
       if (hit) return hit;

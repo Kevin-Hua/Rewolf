@@ -60,6 +60,31 @@ describe('Workers API', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('returns only the selected bus route with its subroute and route-level ETA', async () => {
+    const stop = { StopUID: 'A', StopName: { Zh_tw: '車站' }, StopSequence: 1 };
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).includes('/token')) return Response.json({ access_token: 'test-token', expires_in: 300 });
+      if (String(input).includes('/StopOfRoute/')) return Response.json([
+        { RouteName: { Zh_tw: '紅50' }, SubRouteUID: 'wrong', Direction: 0, Stops: [stop] },
+        { RouteName: { Zh_tw: '紅5' }, SubRouteUID: 'main', SubRouteName: { Zh_tw: '紅5' }, Direction: 0, Stops: [stop] },
+      ]);
+      return Response.json([{ RouteName: { Zh_tw: '紅5' }, Direction: 0, StopUID: 'A', EstimateTime: 120 }]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async (key: Request) => new URL(key.url).searchParams.has('_schema')
+        ? undefined : Response.json({ data: [{ id: 'old-cache' }] }),
+      put: async () => {},
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/bus/stops?city=Taipei&route=%E7%B4%855'),
+      { TDX_CLIENT_ID: 'test-id', TDX_CLIENT_SECRET: 'test-secret' }, { waitUntil() {} });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: [
+      { subRouteId: 'uid:main', subRouteName: '紅5', etaSeconds: 120, etaScope: 'route' },
+    ] });
+  });
+
   it('rejects an incomplete backup pair even when a cached result exists', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
