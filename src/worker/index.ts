@@ -19,7 +19,7 @@ class ApiError extends Error {
 class CredentialError extends ApiError {}
 interface Credential { id: string; secret: string }
 interface CachedRainPayload {
-  data: unknown;
+  data: unknown[];
   fetchedAt: string;
   expiresAt: string;
   cacheHit: boolean;
@@ -219,18 +219,21 @@ const tdxPaths = new Set([
 const chatGptRainPath = '/api/chatgpt/rain';
 const rainCacheMaxAgeMs = 600_000;
 
-function rainDownloadResponse(payload: CachedRainPayload, cacheControl: string): Response {
-  return Response.json(payload, {
+function rainDownloadResponse(payload: CachedRainPayload, cacheControl: string, stationId: string | null = null): Response {
+  const data = stationId === null ? payload.data : payload.data.filter(station => obj(station).id === stationId);
+  if (stationId !== null && !data.length) throw new ApiError(404, '找不到雨量站。');
+  return Response.json({ ...payload, data, stationCount: data.length }, {
     headers: {
+      'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': cacheControl,
-      'Content-Disposition': 'attachment; filename="taiwan-rain-status.json"',
+      ...(stationId === null ? { 'Content-Disposition': 'attachment; filename="taiwan-rain-status.json"' } : {}),
       'X-Cache': payload.cacheHit ? 'HIT' : 'MISS',
       'X-Content-Type-Options': 'nosniff',
     },
   });
 }
 
-async function freshRainCache(response: Response, now: number): Promise<Response | null> {
+async function freshRainCache(response: Response, now: number): Promise<CachedRainPayload | null> {
   try {
     const payload: unknown = await response.clone().json();
     if (payload === null || typeof payload !== 'object') return null;
@@ -238,13 +241,13 @@ async function freshRainCache(response: Response, now: number): Promise<Response
     if (!Array.isArray(cached.data) || typeof cached.fetchedAt !== 'string' || typeof cached.stationCount !== 'number') return null;
     const fetchedAt = Date.parse(cached.fetchedAt);
     if (!Number.isFinite(fetchedAt) || now - fetchedAt < 0 || now - fetchedAt >= rainCacheMaxAgeMs) return null;
-    return rainDownloadResponse({
+    return {
       data: cached.data,
       fetchedAt: cached.fetchedAt,
       expiresAt: new Date(fetchedAt + rainCacheMaxAgeMs).toISOString(),
       cacheHit: true,
       stationCount: cached.data.length,
-    }, `public, max-age=${Math.max(1, Math.ceil((fetchedAt + rainCacheMaxAgeMs - now) / 1000))}`);
+    };
   } catch (error) {
     console.error('雨量快取內容無效', error instanceof Error ? error.name : 'unknown');
     return null;
@@ -257,6 +260,10 @@ export default {
       if (request.method !== 'GET') throw new ApiError(405, '只支援 GET 請求。');
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/api/')) throw new ApiError(404, '找不到頁面。');
+      const stationId = url.pathname === chatGptRainPath ? url.searchParams.get('stationID') : null;
+      if (stationId !== null && (!/^[A-Za-z0-9-]{1,30}$/.test(stationId) || url.searchParams.getAll('stationID').length !== 1)) {
+        throw new ApiError(400, '雨量站代碼無效。');
+      }
       if (tdxPaths.has(url.pathname)) credentials(env);
       const cache = (caches as CacheStorage & { readonly default: Cache }).default;
       const keyUrl = new URL(url.origin + url.pathname);
@@ -270,22 +277,27 @@ export default {
       if (hit) {
         if (url.pathname !== chatGptRainPath) return hit;
         const fresh = await freshRainCache(hit, Date.now());
-        if (fresh) return fresh;
+        if (fresh) {
+          const remaining = Math.max(0, Math.floor((Date.parse(fresh.expiresAt) - Date.now()) / 1000));
+          return rainDownloadResponse(fresh, `public, max-age=${remaining}`, stationId);
+        }
         await cache.delete(key);
       }
       const result = await api(url, env);
       const fetchedAt = new Date();
       if (url.pathname === chatGptRainPath) {
-        const data = Array.isArray(result.data) ? result.data : [];
-        const response = rainDownloadResponse({
-          data,
+        if (!Array.isArray(result.data)) throw new ApiError(502, '來源資料格式不符。');
+        const payload: CachedRainPayload = {
+          data: result.data,
           fetchedAt: fetchedAt.toISOString(),
           expiresAt: new Date(fetchedAt.valueOf() + result.ttl * 1000).toISOString(),
           cacheHit: false,
-          stationCount: data.length,
-        }, `public, max-age=${result.ttl}`);
+          stationCount: result.data.length,
+        };
+        const cacheControl = `public, max-age=${result.ttl}`;
+        const response = rainDownloadResponse(payload, cacheControl);
         ctx.waitUntil(cache.put(key, response.clone()));
-        return response;
+        return stationId === null ? response : rainDownloadResponse(payload, cacheControl, stationId);
       }
       const response = Response.json({ data: result.data, fetchedAt: fetchedAt.toISOString() }, {
         headers: { 'Cache-Control': `public, max-age=${result.ttl}`, 'X-Content-Type-Options': 'nosniff' },

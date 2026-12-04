@@ -95,11 +95,126 @@ describe('Workers API', () => {
       delete: cacheDelete,
     } });
     const worker = (await import('../src/worker/index')).default;
-    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain'),
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain?stationID=new'),
       { CWA_API_KEY: 'test-secret' }, { waitUntil() {} });
     expect(cacheDelete).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
     expect(await response.json()).toMatchObject({ stationCount: 1, cacheHit: false, data: [{ id: 'new' }] });
+    expect(response.headers.has('Content-Disposition')).toBe(false);
+  });
+
+  it('filters station requests after caching all stations and keeps full downloads intact', async () => {
+    const fetch = vi.fn(async () => Response.json({ records: { Station: [
+      { StationId: '466920', StationName: '臺北', GeoInfo: {}, RainfallElement: { Past10Min: { Precipitation: 1.5 } } },
+      { StationId: 'C1I230', StationName: '九份二山', GeoInfo: {}, RainfallElement: {} },
+    ] } }));
+    const saved = new Map<string, Response>();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async (key: Request) => saved.get(key.url)?.clone(),
+      put: async (key: Request, response: Response) => { saved.set(key.url, response); },
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil(promise: Promise<unknown>) { pending.push(promise); } };
+    const env = { CWA_API_KEY: 'test-secret' };
+    const base = 'https://example.test/api/chatgpt/rain';
+    const first = await worker.fetch(new Request(`${base}?stationID=466920`), env, ctx);
+    await Promise.all(pending);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(first.headers.has('Content-Disposition')).toBe(false);
+    const content = await first.text();
+    expect(content.length).toBeLessThan(100_000);
+    expect(content).not.toContain('test-secret');
+    const body = JSON.parse(content);
+    expect(body).toMatchObject({ cacheHit: false, stationCount: 1, data: [
+      { id: '466920', name: '臺北', amounts: { '10 分鐘': 1.5 } },
+    ] });
+    expect(body.data).toHaveLength(1);
+    const second = await worker.fetch(new Request(`${base}?stationID=C1I230`), {}, ctx);
+    expect(second.status).toBe(200);
+    expect(second.headers.get('X-Cache')).toBe('HIT');
+    expect(second.headers.get('Content-Disposition')).toBeNull();
+    const secondBody = await second.json();
+    expect(secondBody).toMatchObject({ cacheHit: true, stationCount: 1, fetchedAt: body.fetchedAt, data: [{ id: 'C1I230' }] });
+    expect(secondBody.data).toHaveLength(1);
+    const full = await worker.fetch(new Request(base), env, ctx);
+    expect(full.headers.get('Content-Disposition')).toBe('attachment; filename="taiwan-rain-status.json"');
+    const fullBody = await full.json();
+    expect(fullBody.stationCount).toBe(2);
+    expect(fullBody.data.map((station: { id: string }) => station.id)).toEqual(['466920', 'C1I230']);
+    expect([...saved.keys()]).toEqual([base]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['', ' ', '../../bad', 'A'.repeat(31), '466920&stationID=C1I230'])(
+    'rejects invalid or repeated rain stationID %j before accessing the cache or upstream',
+    async stationId => {
+      const fetch = vi.fn();
+      const match = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      vi.stubGlobal('caches', { default: { match } });
+      const worker = (await import('../src/worker/index')).default;
+      const response = await worker.fetch(new Request(`https://example.test/api/chatgpt/rain?stationID=${stationId}`),
+        {}, { waitUntil() {} });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: '雨量站代碼無效。' });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(match).not.toHaveBeenCalled();
+    },
+  );
+
+  it('returns 404 for an unknown or mismatched-case station without refetching a fresh cache', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => Response.json({
+      data: [{ id: 'C1I230', name: '九份二山' }],
+      fetchedAt: new Date().toISOString(), stationCount: 1,
+    }) } });
+    const worker = (await import('../src/worker/index')).default;
+    for (const id of ['unknown', 'c1i230']) {
+      const response = await worker.fetch(new Request(`https://example.test/api/chatgpt/rain?stationID=${id}`),
+        {}, { waitUntil() {} });
+      expect(response.status).toBe(404);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.has('Content-Disposition')).toBe(false);
+      expect(await response.json()).toEqual({ error: '找不到雨量站。' });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('caches the full successful upstream dataset even when the requested station is unknown', async () => {
+    const fetch = vi.fn(async () => Response.json({ records: { Station: [
+      { StationId: '466920', StationName: '臺北' },
+    ] } }));
+    const put = vi.fn(async (_key: Request, _response: Response) => {});
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain?stationID=unknown'),
+      { CWA_API_KEY: 'test-secret' }, { waitUntil() {} });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(put).toHaveBeenCalledOnce();
+    const [key, cached] = put.mock.calls[0];
+    expect(key.url).toBe('https://example.test/api/chatgpt/rain');
+    expect(cached.status).toBe(200);
+    expect(await cached.json()).toMatchObject({ data: [{ id: '466920' }], stationCount: 1 });
+  });
+
+  it.each([429, 500])('does not cache upstream errors for single-station queries (HTTP %i)', async status => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status })));
+    const put = vi.fn();
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain?stationID=466920'),
+      { CWA_API_KEY: 'test-secret' }, { waitUntil() {} });
+    expect(response.status).toBe(status === 429 ? 429 : 502);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.has('Content-Disposition')).toBe(false);
+    expect(put).not.toHaveBeenCalled();
   });
 
   it('documents the downloadable rain endpoint for ChatGPT Actions', () => {
@@ -108,6 +223,13 @@ describe('Workers API', () => {
     expect(schema.servers[0].url).toBe('https://rewolf.36120312.xyz');
     expect(schema.paths['/api/chatgpt/rain'].get).toMatchObject({
       operationId: 'getTaiwanRainStatus',
+      parameters: [{ name: 'stationID', in: 'query', required: false, schema: { type: 'string' } }],
+      responses: {
+        400: { description: expect.any(String) },
+        404: { description: expect.any(String) },
+      },
+    });
+    expect(schema.paths['/api/chatgpt/rain'].get).toMatchObject({
       responses: { 200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/RainDownload' } } } } },
     });
     expect(schema.info.description).toContain('10 minutes');

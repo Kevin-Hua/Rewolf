@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rewolf Taiwan Rainfall API",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "Current rainfall observations from Central Weather Administration automatic rain stations in Taiwan. Data is cached for 10 minutes."
   },
   "servers": [
@@ -15,14 +15,27 @@
     "/api/chatgpt/rain": {
       "get": {
         "operationId": "getTaiwanRainStatus",
-        "summary": "Download current rainfall status for every station",
-        "description": "Returns normalized current rainfall observations as a downloadable JSON file. A cached response is used when it is younger than 10 minutes; otherwise fresh data is requested from CWA.",
+        "summary": "Get current rainfall status by station ID",
+        "description": "Pass stationID for compact inline JSON for one station. Omit it for the full JSON download, which may exceed ChatGPT Actions response limits. All requests share a 10-minute CWA cache.",
+        "parameters": [
+          {
+            "name": "stationID",
+            "in": "query",
+            "required": false,
+            "description": "Exact, case-sensitive CWA station ID. Provide this for ChatGPT Actions to receive only one station. Omit only for the all-station download.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]{1,30}$"
+            },
+            "example": "466920"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Current rain status for all available stations",
+            "description": "Current rain status for the selected station, or all stations when stationID is omitted",
             "headers": {
               "Content-Disposition": {
-                "description": "Requests a download named taiwan-rain-status.json.",
+                "description": "Present only for the full download without stationID; single-station JSON is returned inline.",
                 "schema": {
                   "type": "string"
                 }
@@ -40,6 +53,22 @@
                 "schema": {
                   "$ref": "#/components/schemas/RainDownload"
                 }
+              }
+            }
+          },
+          "400": {
+            "description": "stationID is empty, malformed, or provided more than once.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "No station matches stationID in the current dataset.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
               }
             }
           },
@@ -84,7 +113,8 @@
           },
           "stationCount": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Number of stations in data; exactly 1 for a successful stationID query."
           }
         }
       },
