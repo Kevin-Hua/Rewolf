@@ -30,6 +30,23 @@ curl.exe "https://rewolf.36120312.xyz/api/chatgpt/rain?stationID=466920"
 - ChatGPT Actions 請指定 `stationID`，避免完整資料超過回應大小限制。更新後請重新匯入 OpenAPI，讓 Actions 取得此參數。
 - `fetchedAt` / `expiresAt` 是快取時間；各站實際觀測時間請看 `observedAt`。
 
+### 全部測站雨量（一般 ChatGPT 對話建議使用）
+
+一個純 ASCII 網址即可取得所有測站的精簡雨量文字，不需要先查代碼或開啟第二個網址：
+
+```text
+https://rewolf.36120312.xyz/api/chatgpt/rain/all
+```
+
+```powershell
+curl.exe "https://rewolf.36120312.xyz/api/chatgpt/rain/all"
+```
+
+- 回應為 `text/plain; charset=utf-8`，前兩行為說明與 `fetchedAt`、`expiresAt`、`stations` 數量，之後為 CSV：`id,name,area,time,10min,1hr,24hr`。
+- `area` 為縣市加鄉鎮市區，`time` 為臺灣時間 `HH:MM`，雨量單位 mm，`-` 表示無資料。
+- 約 1,300 多站、約 4 萬字元，低於 ChatGPT 單頁讀取上限；與其他雨量端點共用 10 分鐘快取。
+- ChatGPT 網頁工具不會開啟自行組合的網址，也常拒絕開啟回應中出現的連結（例如 `rainUrl`、`next`），但使用者貼上的網址可正常讀取。因此一般對話請貼上此網址，讓 ChatGPT 在同一頁內依名稱找到測站。
+
 ### 雨量站目錄（不需要代碼或中文網址）
 
 從第一頁開始列出測站，無須先知道測站代碼或搜尋字：
@@ -70,7 +87,11 @@ curl.exe --get --data-urlencode "q=臺北" "https://rewolf.36120312.xyz/api/chat
 
 ChatGPT Actions 重新匯入 OpenAPI 後，可先呼叫 `searchTaiwanRainStations`（不帶 `q`、`page=1`）讀取目錄，也可提供 `q` 搜尋。再將選定測站的 `id` 傳給 `getTaiwanRainStatus` 的 `stationID`。多個測站符合時應先依名稱與行政區確認，不要猜測代碼或將測站雨量當成整個城市的實測值。
 
-測試提示詞：
+測試提示詞（一般 ChatGPT 對話）：
+
+> 請用網頁工具開啟 https://rewolf.36120312.xyz/api/chatgpt/rain/all ，在內容中找到名稱為「麥寮」的測站（若有多站相符請全部列出），回報測站代碼、行政區、觀測時間與過去 10 分鐘、1 小時、24 小時累積雨量。不要開啟其他網址，無法取得資料時請說明錯誤，不要猜測。
+
+目錄與 rainUrl 流程（適用可開啟回應連結的用戶端）：
 
 > 請用網頁工具開啟 https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1 ，不要自行猜測搜尋參數或代碼。如本頁未找到，依照回應的 next 網址讀取下一頁，直到找到名稱完全為「臺北」的測站，再原樣開啟該站的 rainUrl（不要自行組合或修改網址）。請列出測站代碼、行政區、觀測時間與過去 10 分鐘、1 小時、24 小時累積雨量；無法取得資料時請說明錯誤，不要猜測。
 

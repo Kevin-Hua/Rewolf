@@ -198,7 +198,8 @@ async function api(url: URL, env: Env): Promise<{ data: unknown; ttl: number }> 
     }
     case '/api/rain':
     case '/api/chatgpt/rain':
-    case '/api/chatgpt/rain/stations': {
+    case '/api/chatgpt/rain/stations':
+    case '/api/chatgpt/rain/all': {
       return { data: rainStations(await cwa(env)), ttl: 600 };
     }
     default: throw new ApiError(404, '找不到資料端點。');
@@ -219,6 +220,7 @@ const tdxPaths = new Set([
 ]);
 const chatGptRainPath = '/api/chatgpt/rain';
 const rainStationSearchPath = '/api/chatgpt/rain/stations';
+const rainAllPath = '/api/chatgpt/rain/all';
 const rainCacheMaxAgeMs = 600_000;
 const rainStationPageSize = 50;
 
@@ -248,6 +250,31 @@ function rainStationListResponse(payload: CachedRainPayload, cacheControl: strin
   }, {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': cacheControl,
+      'X-Cache': payload.cacheHit ? 'HIT' : 'MISS',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+function rainAllTextResponse(payload: CachedRainPayload, cacheControl: string): Response {
+  const cell = (value: unknown) => text(value).replace(/[,\r\n]/g, ' ') || '-';
+  const amount = (amounts: Record<string, unknown>, label: string) => typeof amounts[label] === 'number' ? String(amounts[label]) : '-';
+  // Compact plain text so one pasted URL gives ChatGPT every station's rainfall (it will not open follow-up links).
+  const lines = payload.data.map(obj).map(station => {
+    const amounts = obj(station.amounts);
+    return [cell(station.id), cell(station.name), cell(text(station.county) + text(station.town)),
+      cell(text(station.observedAt).slice(11, 16)), amount(amounts, '10 分鐘'), amount(amounts, '1 小時'), amount(amounts, '24 小時')].join(',');
+  });
+  const body = [
+    '# 臺灣中央氣象署雨量站即時觀測（單位 mm，- 表示無資料，時間為臺灣時間）',
+    `# fetchedAt=${payload.fetchedAt} expiresAt=${payload.expiresAt} stations=${lines.length}`,
+    'id,name,area,time,10min,1hr,24hr',
+    ...lines,
+  ].join('\n');
+  return new Response(body + '\n', {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': cacheControl,
       'X-Cache': payload.cacheHit ? 'HIT' : 'MISS',
       'X-Content-Type-Options': 'nosniff',
@@ -303,7 +330,8 @@ export default {
         });
       }
       const isRainSearch = url.pathname === rainStationSearchPath;
-      const isChatGptRain = isRainSearch || url.pathname === chatGptRainPath;
+      const isRainAll = url.pathname === rainAllPath;
+      const isChatGptRain = isRainSearch || isRainAll || url.pathname === chatGptRainPath;
       const query = isRainSearch ? (url.searchParams.get('q')?.trim() ?? null) : null;
       if (query !== null && (!query || query.length > 80 || /[\x00-\x1f\x7f]/.test(query) || url.searchParams.getAll('q').length !== 1)) {
         throw new ApiError(400, '請提供 1 至 80 字元的測站搜尋條件 q，且不可重複指定。');
@@ -319,7 +347,7 @@ export default {
       }
       if (tdxPaths.has(url.pathname)) credentials(env);
       const cache = (caches as CacheStorage & { readonly default: Cache }).default;
-      const keyUrl = new URL(url.origin + (isRainSearch ? chatGptRainPath : url.pathname));
+      const keyUrl = new URL(url.origin + (isRainSearch || isRainAll ? chatGptRainPath : url.pathname));
       for (const name of cacheParams[url.pathname] ?? []) {
         const value = url.searchParams.get(name);
         if (value !== null) keyUrl.searchParams.set(name, value);
@@ -333,6 +361,7 @@ export default {
         if (fresh) {
           const remaining = Math.max(0, Math.floor((Date.parse(fresh.expiresAt) - Date.now()) / 1000));
           const cacheControl = `public, max-age=${remaining}`;
+          if (isRainAll) return rainAllTextResponse(fresh, cacheControl);
           return isRainSearch ? rainStationListResponse(fresh, cacheControl, url, page, query)
             : rainDownloadResponse(fresh, cacheControl, stationId);
         }
@@ -352,6 +381,7 @@ export default {
         const cacheControl = `public, max-age=${result.ttl}`;
         const response = rainDownloadResponse(payload, cacheControl);
         ctx.waitUntil(cache.put(key, response.clone()));
+        if (isRainAll) return rainAllTextResponse(payload, cacheControl);
         if (isRainSearch) return rainStationListResponse(payload, cacheControl, url, page, query);
         return stationId === null ? response : rainDownloadResponse(payload, cacheControl, stationId);
       }

@@ -391,6 +391,49 @@ describe('Workers API', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it('returns every station as compact text from one ASCII URL using the shared 10-minute cache', async () => {
+    const source = Array.from({ length: 1400 }, (_, index) => ({
+      StationId: `S${String(index).padStart(5, '0')}`,
+      StationName: index === 7 ? '麥寮,測站' : `測站名稱${index}`,
+      ObsTime: { DateTime: '2026-12-05T11:50:00+08:00' },
+      GeoInfo: { CountyName: '雲林縣', TownName: '麥寮鄉' },
+      RainfallElement: { Past10Min: { Precipitation: 0.5 }, Past1hr: { Precipitation: 12.5 }, Past24hr: { Precipitation: -998 } },
+    }));
+    const fetch = vi.fn(async () => Response.json({ records: { Station: source } }));
+    const saved = new Map<string, Response>();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async (key: Request) => saved.get(key.url)?.clone(),
+      put: async (key: Request, response: Response) => { saved.set(key.url, response); },
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil(promise: Promise<unknown>) { pending.push(promise); } };
+    const base = 'https://example.test/api/chatgpt/rain';
+    const first = await worker.fetch(new Request(`${base}/all`), { CWA_API_KEY: 'test-secret' }, ctx);
+    await Promise.all(pending);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+    expect(first.headers.get('X-Cache')).toBe('MISS');
+    expect(first.headers.has('Content-Disposition')).toBe(false);
+    const content = await first.text();
+    expect(content.length).toBeLessThan(100_000);
+    expect(content).not.toContain('test-secret');
+    const lines = content.trimEnd().split('\n');
+    expect(lines[1]).toContain('stations=1400');
+    expect(lines[2]).toBe('id,name,area,time,10min,1hr,24hr');
+    expect(lines).toHaveLength(1403);
+    expect(lines[3]).toBe('S00000,測站名稱0,雲林縣麥寮鄉,11:50,0.5,12.5,-');
+    expect(lines[10]).toBe('S00007,麥寮 測站,雲林縣麥寮鄉,11:50,0.5,12.5,-');
+    const second = await worker.fetch(new Request(`${base}/all`), {}, ctx);
+    expect(second.headers.get('X-Cache')).toBe('HIT');
+    expect(await second.text()).toContain('S01399,');
+    const rain = await worker.fetch(new Request(`${base}?stationID=S00007`), {}, ctx);
+    expect(await rain.json()).toMatchObject({ data: [{ id: 'S00007' }], cacheHit: true });
+    expect([...saved.keys()]).toEqual([base]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it.each(['', '0', '-1', '1.5', '2e1', '9007199254740992', '1&page=2', 'abc', '01'])(
     'rejects invalid directory page %j before cache access',
     async page => {
