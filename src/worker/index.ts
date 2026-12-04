@@ -294,6 +294,12 @@ export default {
       if (request.method !== 'GET') throw new ApiError(405, '只支援 GET 請求。');
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/api/')) throw new ApiError(404, '找不到頁面。');
+      // Connectivity probe: no cache, no upstream calls, ignores query parameters.
+      if (url.pathname === '/api/ping') {
+        return Response.json({ status: 'ok', source: 'cloudflare-worker' }, {
+          headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+        });
+      }
       const isRainSearch = url.pathname === rainStationSearchPath;
       const isChatGptRain = isRainSearch || url.pathname === chatGptRainPath;
       const query = isRainSearch ? (url.searchParams.get('q')?.trim() ?? null) : null;

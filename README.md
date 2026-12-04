@@ -81,4 +81,12 @@ npx wrangler secret put CWA_API_KEY
 
 在 ChatGPT 的 Actions 設定中輸入 `/openapi.json` 的完整網址即可匯入。API 不需要使用者或 ChatGPT 提供 API Key；部署端的 CWA 憑證不會出現在 OpenAPI 或 API 回應中。
 
+### 連線測試端點
+
+```text
+https://kvh-rewolf.kindway-4be.workers.dev/api/ping
+```
+
+固定回傳 `{"status":"ok","source":"cloudflare-worker"}`，不查快取、不呼叫外部 API，並以 `Cache-Control: no-store` 回應；會忽略 query 參數，可加上 `diagnostic=標記` 方便在 Worker Logs 中比對。若 ChatGPT 讀取失敗且 Worker Logs 沒有對應紀錄，表示請求未到達 Worker。`wrangler.jsonc` 已啟用 Workers Logs，避免部署時關閉儀表板上的日誌設定。
+
 資料來源：中央氣象署自動雨量站開放資料。

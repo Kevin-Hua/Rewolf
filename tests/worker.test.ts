@@ -18,6 +18,19 @@ describe('Workers API', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('answers /api/ping without cache or upstream requests', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: { match: vi.fn(), put: vi.fn() } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/ping?diagnostic=x'), {}, { waitUntil() {} });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({ status: 'ok', source: 'cloudflare-worker' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect((globalThis as unknown as { caches: { default: { match: ReturnType<typeof vi.fn> } } }).caches.default.match).not.toHaveBeenCalled();
+  });
+
   it('returns a clear error without configured CWA credentials', async () => {
     vi.stubGlobal('caches', { default: { match: async () => undefined } });
     const worker = (await import('../src/worker/index')).default;

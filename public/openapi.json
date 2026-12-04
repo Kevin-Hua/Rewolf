@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rewolf Taiwan Rainfall API",
-    "version": "0.2.3",
+    "version": "0.2.4",
     "description": "Current rainfall observations from Central Weather Administration automatic rain stations in Taiwan. Data is cached for 10 minutes."
   },
   "servers": [
