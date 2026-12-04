@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rewolf Taiwan Rainfall API",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "description": "Current rainfall observations from Central Weather Administration automatic rain stations in Taiwan. Data is cached for 10 minutes."
   },
   "servers": [
@@ -15,25 +15,37 @@
     "/api/chatgpt/rain/stations": {
       "get": {
         "operationId": "searchTaiwanRainStations",
-        "summary": "Find CWA station IDs by name or location",
-        "description": "Search station names, IDs, counties or towns before requesting rainfall with getTaiwanRainStatus. Returns up to 50 compact matches. If truncated is true, refine q with a more specific name or location. Uses the shared 10-minute CWA cache.",
+        "summary": "List or search CWA stations to discover IDs",
+        "description": "Omit q to list stations without guessing an ID or sending Chinese query text. Follow next until the desired station is found, then pass its id to getTaiwanRainStatus. Optional q filters names, IDs, counties or towns. Pages contain up to 50 stations and share the 10-minute CWA cache.",
         "parameters": [
           {
             "name": "q",
             "in": "query",
-            "required": true,
-            "description": "Partial station name, ID, county or town in Chinese, e.g. 臺北 or 中正區. Matching ignores letter case and treats 台 and 臺 as equivalent.",
+            "required": false,
+            "description": "Optional partial station name, ID, county or town. Omit to browse the full station directory. Matching ignores letter case and treats 台 and 臺 as equivalent.",
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 80
             },
             "example": "臺北"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "1-based page number. Start at 1 and follow the response next URL. Pages beyond the last page return an empty stations array and next: null.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "default": 1
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Matching station IDs and locations, or an empty stations array when no matches exist.",
+            "description": "One page of station IDs and locations, pagination metadata and a next URL. Empty stations when no matches exist or page is beyond the last page.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/RainStationSearch" }
@@ -41,7 +53,7 @@
             }
           },
           "400": {
-            "description": "q is missing, blank, longer than 80 characters, contains control characters, or is repeated.",
+            "description": "q is blank, longer than 80 characters, contains control characters or is repeated; or page is not a positive safe integer or is repeated.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" }
@@ -131,7 +143,7 @@
     "schemas": {
       "RainStationSearch": {
         "type": "object",
-        "required": ["stations", "totalMatches", "truncated", "fetchedAt", "expiresAt", "cacheHit"],
+        "required": ["stations", "totalMatches", "truncated", "page", "pageSize", "totalPages", "next", "fetchedAt", "expiresAt", "cacheHit"],
         "properties": {
           "stations": {
             "type": "array",
@@ -150,11 +162,29 @@
           "totalMatches": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of matches before limiting the returned stations to 50."
+            "description": "Total stations in the directory, or total matches when q is supplied, across all pages."
           },
           "truncated": {
             "type": "boolean",
-            "description": "When true, refine the search to see more specific matches."
+            "description": "True when this page does not contain every match. Use next, not truncated, to determine whether another page exists."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Requested page number."
+          },
+          "pageSize": {
+            "type": "integer",
+            "const": 50
+          },
+          "totalPages": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next": {
+            "type": ["string", "null"],
+            "format": "uri",
+            "description": "Absolute URL for the next page, preserving q if supplied; null when no more pages exist."
           },
           "fetchedAt": {
             "type": "string",

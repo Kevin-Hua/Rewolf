@@ -30,6 +30,25 @@ curl.exe "https://rewolf.36120312.xyz/api/chatgpt/rain?stationID=466920"
 - ChatGPT Actions 請指定 `stationID`，避免完整資料超過回應大小限制。更新後請重新匯入 OpenAPI，讓 Actions 取得此參數。
 - `fetchedAt` / `expiresAt` 是快取時間；各站實際觀測時間請看 `observedAt`。
 
+### 雨量站目錄（不需要代碼或中文網址）
+
+從第一頁開始列出測站，無須先知道測站代碼或搜尋字：
+
+```text
+https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1
+```
+
+```powershell
+curl.exe "https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1"
+```
+
+- 不帶 `q` 時列出所有測站；不帶 `page` 時預設第一頁。
+- 每頁最多 50 筆，包含 `id`、`name`、`county`、`town`，不強制下載。
+- 回應包含 `page`、`pageSize`、`totalPages`、`totalMatches` 與 `next`。依照 `next` 的完整網址讀取下一頁，直到找到測站或 `next` 為 `null`，不必猜測搜尋字或代碼。
+- `page` 須為正整數且不可重複指定。超過最後一頁時回傳 `200`、空的 `stations` 與 `next: null`。
+- 所有頁面共用 10 分鐘快取，與單站雨量、搜尋及完整下載共用來源資料。若分頁期間 `fetchedAt` 改變，請從第一頁重新讀取，避免混用不同批資料。
+- 一般 ChatGPT 對話仍需提供目錄網址；網站有 OpenAPI 不代表普通對話會自動發現或使用 API。
+
 ### 搜尋雨量站代碼
 
 不知道測站代碼時，先用名稱、縣市、鄉鎮市區或部分代碼搜尋：
@@ -42,17 +61,17 @@ https://rewolf.36120312.xyz/api/chatgpt/rain/stations?q=臺北
 curl.exe --get --data-urlencode "q=臺北" "https://rewolf.36120312.xyz/api/chatgpt/rain/stations"
 ```
 
-- `q` 為必填，去除前後空白後長度須為 1 至 80 字元，不可重複指定或包含控制字元。
+- `q` 為選填；提供時，去除前後空白後長度須為 1 至 80 字元，不可重複指定或包含控制字元。省略則使用完整目錄模式，`q=` 仍視為無效輸入。
 - 以部分字串比對，英文字母不區分大小寫，`台` 與 `臺` 視為相同；回傳的原始代碼不變。
-- 回應的 `stations` 只包含 `id`、`name`、`county`、`town`，最多 50 筆。`totalMatches` 為符合條件的總筆數；`truncated: true` 時請縮小搜尋範圍，不代表只有 50 個測站。
+- 搜尋結果也支援 `page`，`next` 會保留 `q`。`totalMatches` 為符合條件的總筆數；`truncated: true` 表示本頁並未包含所有結果，是否還有下一頁請以 `next` 為準。
 - 沒有符合測站時回傳 `200` 與空陣列；輸入無效時回傳 `400`。
 - 搜尋、單站雨量與完整下載共用同一份 10 分鐘快取，搜尋結果不會覆蓋完整資料。
 
-ChatGPT Actions 重新匯入 OpenAPI 後，可先呼叫 `searchTaiwanRainStations`（`q=臺北`），再將選定測站的 `id` 傳給 `getTaiwanRainStatus` 的 `stationID`。多個測站符合時應先依名稱與行政區確認，不要猜測代碼或將測站雨量當成整個城市的實測值。
+ChatGPT Actions 重新匯入 OpenAPI 後，可先呼叫 `searchTaiwanRainStations`（不帶 `q`、`page=1`）讀取目錄，也可提供 `q` 搜尋。再將選定測站的 `id` 傳給 `getTaiwanRainStatus` 的 `stationID`。多個測站符合時應先依名稱與行政區確認，不要猜測代碼或將測站雨量當成整個城市的實測值。
 
 測試提示詞：
 
-> 請先搜尋臺北雨量站的代碼，選擇名稱完全為「臺北」的測站，再查詢該站最新的 10 分鐘、1 小時及 24 小時累積雨量。請列出測站代碼、行政區、觀測時間與快取狀態；無法取得資料時請說明錯誤，不要猜測。
+> 請用網頁工具開啟 https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1 ，不要自行猜測搜尋參數或代碼。如本頁未找到，依照回應的 next 網址讀取下一頁，直到找到名稱完全為「臺北」的測站，再用該站 id 呼叫 https://rewolf.36120312.xyz/api/chatgpt/rain?stationID=該站id 。請列出測站代碼、行政區、觀測時間與過去 10 分鐘、1 小時、24 小時累積雨量；無法取得資料時請說明錯誤，不要猜測。
 
 部署時必須將 CWA API Key 設定為 Cloudflare Worker secret `CWA_API_KEY`：
 

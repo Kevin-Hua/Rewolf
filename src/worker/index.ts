@@ -220,17 +220,28 @@ const tdxPaths = new Set([
 const chatGptRainPath = '/api/chatgpt/rain';
 const rainStationSearchPath = '/api/chatgpt/rain/stations';
 const rainCacheMaxAgeMs = 600_000;
+const rainStationPageSize = 50;
 
-function rainStationSearchResponse(payload: CachedRainPayload, cacheControl: string, query: string): Response {
+function rainStationListResponse(payload: CachedRainPayload, cacheControl: string, url: URL, page: number, query: string | null): Response {
   const normalize = (value: string) => value.replace(/台/g, '臺').toLowerCase();
-  const term = normalize(query);
+  const term = normalize(query ?? '');
   const matches = payload.data.map(obj).filter(station =>
-    [station.id, station.name, station.county, station.town].some(value => normalize(text(value)).includes(term)));
-  const stations = matches.slice(0, 50).map(station => ({
+    query === null || [station.id, station.name, station.county, station.town].some(value => normalize(text(value)).includes(term)));
+  const totalPages = Math.ceil(matches.length / rainStationPageSize);
+  const start = page > totalPages ? matches.length : (page - 1) * rainStationPageSize;
+  const stations = matches.slice(start, start + rainStationPageSize).map(station => ({
     id: text(station.id), name: text(station.name), county: text(station.county), town: text(station.town),
   }));
+  let next: string | null = null;
+  if (page < totalPages) {
+    const nextUrl = new URL(url.origin + rainStationSearchPath);
+    if (query !== null) nextUrl.searchParams.set('q', query);
+    nextUrl.searchParams.set('page', String(page + 1));
+    next = nextUrl.toString();
+  }
   return Response.json({
     stations, totalMatches: matches.length, truncated: matches.length > stations.length,
+    page, pageSize: rainStationPageSize, totalPages, next,
     fetchedAt: payload.fetchedAt, expiresAt: payload.expiresAt, cacheHit: payload.cacheHit,
   }, {
     headers: {
@@ -285,9 +296,14 @@ export default {
       if (!url.pathname.startsWith('/api/')) throw new ApiError(404, '找不到頁面。');
       const isRainSearch = url.pathname === rainStationSearchPath;
       const isChatGptRain = isRainSearch || url.pathname === chatGptRainPath;
-      const query = isRainSearch ? (url.searchParams.get('q') ?? '').trim() : null;
+      const query = isRainSearch ? (url.searchParams.get('q')?.trim() ?? null) : null;
       if (query !== null && (!query || query.length > 80 || /[\x00-\x1f\x7f]/.test(query) || url.searchParams.getAll('q').length !== 1)) {
         throw new ApiError(400, '請提供 1 至 80 字元的測站搜尋條件 q，且不可重複指定。');
+      }
+      const pageValue = isRainSearch ? (url.searchParams.get('page') ?? '1') : '1';
+      const page = Number(pageValue);
+      if (isRainSearch && (!/^[1-9]\d*$/.test(pageValue) || !Number.isSafeInteger(page) || url.searchParams.getAll('page').length > 1)) {
+        throw new ApiError(400, 'page 必須為正整數，且不可重複指定。');
       }
       const stationId = url.pathname === chatGptRainPath ? url.searchParams.get('stationID') : null;
       if (stationId !== null && (!/^[A-Za-z0-9-]{1,30}$/.test(stationId) || url.searchParams.getAll('stationID').length !== 1)) {
@@ -309,8 +325,8 @@ export default {
         if (fresh) {
           const remaining = Math.max(0, Math.floor((Date.parse(fresh.expiresAt) - Date.now()) / 1000));
           const cacheControl = `public, max-age=${remaining}`;
-          return query === null ? rainDownloadResponse(fresh, cacheControl, stationId)
-            : rainStationSearchResponse(fresh, cacheControl, query);
+          return isRainSearch ? rainStationListResponse(fresh, cacheControl, url, page, query)
+            : rainDownloadResponse(fresh, cacheControl, stationId);
         }
         await cache.delete(key);
       }
@@ -328,7 +344,7 @@ export default {
         const cacheControl = `public, max-age=${result.ttl}`;
         const response = rainDownloadResponse(payload, cacheControl);
         ctx.waitUntil(cache.put(key, response.clone()));
-        if (query !== null) return rainStationSearchResponse(payload, cacheControl, query);
+        if (isRainSearch) return rainStationListResponse(payload, cacheControl, url, page, query);
         return stationId === null ? response : rainDownloadResponse(payload, cacheControl, stationId);
       }
       const response = Response.json({ data: result.data, fetchedAt: fetchedAt.toISOString() }, {

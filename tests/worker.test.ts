@@ -286,9 +286,111 @@ describe('Workers API', () => {
     expect(body.truncated).toBe(count > 50);
     expect(body.stations).toHaveLength(50);
     expect(body.stations[0]).toEqual({ id: 'TEST0', name: '測站0', county: '臺北市', town: '中正區' });
+    expect(body.page).toBe(1);
+    expect(body.totalPages).toBe(Math.ceil(count / 50));
+    if (count === 50) {
+      expect(body.next).toBeNull();
+    } else {
+      const next = new URL(body.next);
+      expect(next.origin + next.pathname).toBe('https://example.test/api/chatgpt/rain/stations');
+      expect(next.searchParams.get('q')).toBe('臺北');
+      expect(next.searchParams.get('page')).toBe('2');
+      const last = await worker.fetch(new Request(body.next), {}, { waitUntil() {} });
+      expect(await last.json()).toMatchObject({
+        stations: [{ id: 'TEST50' }], totalMatches: 51, page: 2, totalPages: 2, next: null,
+      });
+    }
   });
 
-  it.each(['', '?q=', '?q=%20', `?q=${'A'.repeat(81)}`, '?q=A&q=B', '?q=foo%00bar', '?q=foo%0Abar'])(
+  it('lists every station by following ASCII next URLs without q and preserves the shared rain cache', async () => {
+    const source = Array.from({ length: 101 }, (_, index) => ({
+      StationId: `S${String(100 - index).padStart(3, '0')}`,
+      StationName: `測站${index}`,
+      GeoInfo: { CountyName: '臺北市', TownName: '中正區' },
+      RainfallElement: { Past10Min: { Precipitation: index } },
+    }));
+    const fetch = vi.fn(async () => Response.json({ records: { Station: source } }));
+    const saved = new Map<string, Response>();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async (key: Request) => saved.get(key.url)?.clone(),
+      put: async (key: Request, response: Response) => { saved.set(key.url, response); },
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil(promise: Promise<unknown>) { pending.push(promise); } };
+    const base = 'https://example.test/api/chatgpt/rain';
+    const first = await worker.fetch(new Request(`${base}/stations`), { CWA_API_KEY: 'test-secret' }, ctx);
+    await Promise.all(pending);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(first.headers.has('Content-Disposition')).toBe(false);
+    let response = first;
+    const ids: string[] = [];
+    let fetchedAt: string | undefined;
+    for (let page = 1; page <= 3; page++) {
+      const content = await response.text();
+      expect(content.length).toBeLessThan(100_000);
+      expect(content).not.toContain('test-secret');
+      const body = JSON.parse(content);
+      expect(body).toMatchObject({
+        page, pageSize: 50, totalPages: 3, totalMatches: 101, cacheHit: page > 1,
+      });
+      expect(body.stations).toHaveLength(page < 3 ? 50 : 1);
+      expect(Object.keys(body.stations[0]).sort()).toEqual(['county', 'id', 'name', 'town']);
+      ids.push(...body.stations.map((station: { id: string }) => station.id));
+      if (page === 1) fetchedAt = body.fetchedAt;
+      expect(body.fetchedAt).toBe(fetchedAt);
+      if (page < 3) {
+        expect(body.next).toBe(`${base}/stations?page=${page + 1}`);
+        expect(body.next).toMatch(/^[\x00-\x7f]+$/);
+        response = await worker.fetch(new Request(body.next), {}, ctx);
+        expect(response.status).toBe(200);
+      } else {
+        expect(body.next).toBeNull();
+      }
+    }
+    expect(ids).toEqual(source.map(station => station.StationId));
+    expect(new Set(ids).size).toBe(101);
+    const explicitFirst = await worker.fetch(new Request(`${base}/stations?page=1`), {}, ctx);
+    const firstBody = await explicitFirst.json();
+    expect(firstBody).toMatchObject({ page: 1, cacheHit: true });
+    expect(firstBody.stations.map((station: { id: string }) => station.id)).toEqual(ids.slice(0, 50));
+    for (const page of [4, Number.MAX_SAFE_INTEGER]) {
+      const beyond = await worker.fetch(new Request(`${base}/stations?page=${page}`), {}, ctx);
+      expect(beyond.status).toBe(200);
+      expect(await beyond.json()).toMatchObject({ stations: [], page, totalPages: 3, totalMatches: 101, next: null });
+    }
+    const rain = await worker.fetch(new Request(`${base}?stationID=${ids[100]}`), {}, ctx);
+    expect(await rain.json()).toMatchObject({
+      data: [{ id: ids[100], amounts: { '10 分鐘': 100 } }], stationCount: 1, cacheHit: true, fetchedAt,
+    });
+    const full = await worker.fetch(new Request(base), {}, ctx);
+    expect(full.headers.get('Content-Disposition')).toContain('attachment');
+    expect(await full.json()).toMatchObject({ stationCount: 101, cacheHit: true });
+    expect([...saved.keys()]).toEqual([base]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['', '0', '-1', '1.5', '2e1', '9007199254740992', '1&page=2', 'abc', '01'])(
+    'rejects invalid directory page %j before cache access',
+    async page => {
+      const fetch = vi.fn();
+      const match = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      vi.stubGlobal('caches', { default: { match } });
+      const worker = (await import('../src/worker/index')).default;
+      const response = await worker.fetch(new Request(`https://example.test/api/chatgpt/rain/stations?page=${page}`),
+        {}, { waitUntil() {} });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toHaveProperty('error');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(match).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['?q=', '?q=%20', `?q=${'A'.repeat(81)}`, '?q=A&q=B', '?q=foo%00bar', '?q=foo%0Abar'])(
     'rejects invalid station searches before cache access (%s)',
     async query => {
       const fetch = vi.fn();
@@ -306,7 +408,7 @@ describe('Workers API', () => {
     },
   );
 
-  it('refreshes an expired shared dataset when searching for stations', async () => {
+  it('refreshes an expired shared dataset when listing the station directory', async () => {
     const fetchedAt = new Date(Date.now() - 600_000).toISOString();
     const fetch = vi.fn(async () => Response.json({ records: { Station: [
       { StationId: '466920', StationName: '臺北', GeoInfo: { CountyName: '臺北市', TownName: '中正區' } },
@@ -319,7 +421,7 @@ describe('Workers API', () => {
       put, delete: cacheDelete,
     } });
     const worker = (await import('../src/worker/index')).default;
-    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain/stations?q=466920'),
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain/stations?page=1'),
       { CWA_API_KEY: 'test-secret' }, { waitUntil() {} });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ stations: [{ id: '466920' }], totalMatches: 1, cacheHit: false });
@@ -360,13 +462,18 @@ describe('Workers API', () => {
     });
     expect(schema.paths['/api/chatgpt/rain/stations'].get).toMatchObject({
       operationId: 'searchTaiwanRainStations',
-      parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 80 } }],
+      parameters: [
+        { name: 'q', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 80 } },
+        { name: 'page', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 1 } },
+      ],
       responses: {
         200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/RainStationSearch' } } } },
         400: { description: expect.any(String) },
       },
     });
     expect(schema.components.schemas.RainStationSearch.properties.stations.maxItems).toBe(50);
+    expect(schema.components.schemas.RainStationSearch.required).toEqual(expect.arrayContaining(['page', 'pageSize', 'totalPages', 'next']));
+    expect(schema.components.schemas.RainStationSearch.properties.next).toMatchObject({ type: ['string', 'null'], format: 'uri' });
     expect(schema.info.description).toContain('10 minutes');
   });
 
