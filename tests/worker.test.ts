@@ -254,8 +254,11 @@ describe('Workers API', () => {
     expect(first.headers.has('Content-Disposition')).toBe(false);
     const body = await first.json();
     expect(body).toMatchObject({ totalMatches: 1, truncated: false, cacheHit: false });
-    expect(body.stations).toEqual([{ id: '466920', name: '臺北', county: '臺北市', town: '中正區' }]);
-    const rain = await worker.fetch(new Request(`${base}?stationID=${body.stations[0].id}`), {}, ctx);
+    expect(body.stations).toEqual([{
+      id: '466920', name: '臺北', county: '臺北市', town: '中正區',
+      rainUrl: 'https://example.test/api/chatgpt/rain?stationID=466920',
+    }]);
+    const rain = await worker.fetch(new Request(body.stations[0].rainUrl), {}, ctx);
     expect(await rain.json()).toMatchObject({
       data: [{ id: '466920', name: '臺北' }], stationCount: 1, cacheHit: true, fetchedAt: body.fetchedAt,
     });
@@ -298,7 +301,10 @@ describe('Workers API', () => {
     expect(body.totalMatches).toBe(count);
     expect(body.truncated).toBe(count > 50);
     expect(body.stations).toHaveLength(50);
-    expect(body.stations[0]).toEqual({ id: 'TEST0', name: '測站0', county: '臺北市', town: '中正區' });
+    expect(body.stations[0]).toEqual({
+      id: 'TEST0', name: '測站0', county: '臺北市', town: '中正區',
+      rainUrl: 'https://example.test/api/chatgpt/rain?stationID=TEST0',
+    });
     expect(body.page).toBe(1);
     expect(body.totalPages).toBe(Math.ceil(count / 50));
     if (count === 50) {
@@ -350,7 +356,7 @@ describe('Workers API', () => {
         page, pageSize: 50, totalPages: 3, totalMatches: 101, cacheHit: page > 1,
       });
       expect(body.stations).toHaveLength(page < 3 ? 50 : 1);
-      expect(Object.keys(body.stations[0]).sort()).toEqual(['county', 'id', 'name', 'town']);
+      expect(Object.keys(body.stations[0]).sort()).toEqual(['county', 'id', 'name', 'rainUrl', 'town']);
       ids.push(...body.stations.map((station: { id: string }) => station.id));
       if (page === 1) fetchedAt = body.fetchedAt;
       expect(body.fetchedAt).toBe(fetchedAt);

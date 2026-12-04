@@ -43,7 +43,8 @@ curl.exe "https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1"
 ```
 
 - 不帶 `q` 時列出所有測站；不帶 `page` 時預設第一頁。
-- 每頁最多 50 筆，包含 `id`、`name`、`county`、`town`，不強制下載。
+- 每頁最多 50 筆，包含 `id`、`name`、`county`、`town` 與 `rainUrl`，不強制下載。
+- `rainUrl` 是該測站單站雨量的完整網址。ChatGPT 網頁工具通常只開啟使用者貼上或已讀取頁面中出現的網址，自行組合的網址（例如自行替換 `stationID`）會在送出前被拒絕（`Internal Error` / `not accessible via this tool`，Worker Logs 無紀錄）。請讓 ChatGPT 直接開啟回應中的 `rainUrl`，不要自行組合網址。
 - 回應包含 `page`、`pageSize`、`totalPages`、`totalMatches` 與 `next`。依照 `next` 的完整網址讀取下一頁，直到找到測站或 `next` 為 `null`，不必猜測搜尋字或代碼。
 - `page` 須為正整數且不可重複指定。超過最後一頁時回傳 `200`、空的 `stations` 與 `next: null`。
 - 所有頁面共用 10 分鐘快取，與單站雨量、搜尋及完整下載共用來源資料。若分頁期間 `fetchedAt` 改變，請從第一頁重新讀取，避免混用不同批資料。
@@ -71,7 +72,7 @@ ChatGPT Actions 重新匯入 OpenAPI 後，可先呼叫 `searchTaiwanRainStation
 
 測試提示詞：
 
-> 請用網頁工具開啟 https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1 ，不要自行猜測搜尋參數或代碼。如本頁未找到，依照回應的 next 網址讀取下一頁，直到找到名稱完全為「臺北」的測站，再用該站 id 呼叫 https://rewolf.36120312.xyz/api/chatgpt/rain?stationID=該站id 。請列出測站代碼、行政區、觀測時間與過去 10 分鐘、1 小時、24 小時累積雨量；無法取得資料時請說明錯誤，不要猜測。
+> 請用網頁工具開啟 https://rewolf.36120312.xyz/api/chatgpt/rain/stations?page=1 ，不要自行猜測搜尋參數或代碼。如本頁未找到，依照回應的 next 網址讀取下一頁，直到找到名稱完全為「臺北」的測站，再原樣開啟該站的 rainUrl（不要自行組合或修改網址）。請列出測站代碼、行政區、觀測時間與過去 10 分鐘、1 小時、24 小時累積雨量；無法取得資料時請說明錯誤，不要猜測。
 
 部署時必須將 CWA API Key 設定為 Cloudflare Worker secret `CWA_API_KEY`：
 

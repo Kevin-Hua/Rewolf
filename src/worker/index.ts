@@ -231,6 +231,8 @@ function rainStationListResponse(payload: CachedRainPayload, cacheControl: strin
   const start = page > totalPages ? matches.length : (page - 1) * rainStationPageSize;
   const stations = matches.slice(start, start + rainStationPageSize).map(station => ({
     id: text(station.id), name: text(station.name), county: text(station.county), town: text(station.town),
+    // Full URL so ChatGPT's web tool can open a link it has seen instead of constructing one.
+    rainUrl: `${url.origin}${chatGptRainPath}?stationID=${encodeURIComponent(text(station.id))}`,
   }));
   let next: string | null = null;
   if (page < totalPages) {

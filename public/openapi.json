@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rewolf Taiwan Rainfall API",
-    "version": "0.2.4",
+    "version": "0.2.5",
     "description": "Current rainfall observations from Central Weather Administration automatic rain stations in Taiwan. Data is cached for 10 minutes."
   },
   "servers": [
@@ -150,12 +150,13 @@
             "maxItems": 50,
             "items": {
               "type": "object",
-              "required": ["id", "name", "county", "town"],
+              "required": ["id", "name", "county", "town", "rainUrl"],
               "properties": {
                 "id": { "type": "string", "description": "Use this exact value as stationID in getTaiwanRainStatus." },
                 "name": { "type": "string" },
                 "county": { "type": "string" },
-                "town": { "type": "string" }
+                "town": { "type": "string" },
+                "rainUrl": { "type": "string", "format": "uri", "description": "Complete single-station rainfall URL for this station. Open it exactly as given instead of constructing a URL." }
               }
             }
           },
