@@ -18,6 +18,13 @@ class ApiError extends Error {
 
 class CredentialError extends ApiError {}
 interface Credential { id: string; secret: string }
+interface CachedRainPayload {
+  data: unknown;
+  fetchedAt: string;
+  expiresAt: string;
+  cacheHit: boolean;
+  stationCount: number;
+}
 
 const cities = new Set([
   'Taipei', 'NewTaipei', 'Taoyuan', 'Taichung', 'Tainan', 'Kaohsiung', 'Keelung',
@@ -189,7 +196,8 @@ async function api(url: URL, env: Env): Promise<{ data: unknown; ttl: number }> 
       requireShape(data, 'LiveBoards');
       return { data: metroTrains(data), ttl: 60 };
     }
-    case '/api/rain': {
+    case '/api/rain':
+    case '/api/chatgpt/rain': {
       return { data: rainStations(await cwa(env)), ttl: 600 };
     }
     default: throw new ApiError(404, '找不到資料端點。');
@@ -208,6 +216,40 @@ const tdxPaths = new Set([
   '/api/rail/stations', '/api/rail/trains', '/api/rail/live',
   '/api/bus/routes', '/api/bus/stops', '/api/metro/stations', '/api/metro/live',
 ]);
+const chatGptRainPath = '/api/chatgpt/rain';
+const rainCacheMaxAgeMs = 600_000;
+
+function rainDownloadResponse(payload: CachedRainPayload, cacheControl: string): Response {
+  return Response.json(payload, {
+    headers: {
+      'Cache-Control': cacheControl,
+      'Content-Disposition': 'attachment; filename="taiwan-rain-status.json"',
+      'X-Cache': payload.cacheHit ? 'HIT' : 'MISS',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+async function freshRainCache(response: Response, now: number): Promise<Response | null> {
+  try {
+    const payload: unknown = await response.clone().json();
+    if (payload === null || typeof payload !== 'object') return null;
+    const cached = payload as Partial<CachedRainPayload>;
+    if (!Array.isArray(cached.data) || typeof cached.fetchedAt !== 'string' || typeof cached.stationCount !== 'number') return null;
+    const fetchedAt = Date.parse(cached.fetchedAt);
+    if (!Number.isFinite(fetchedAt) || now - fetchedAt < 0 || now - fetchedAt >= rainCacheMaxAgeMs) return null;
+    return rainDownloadResponse({
+      data: cached.data,
+      fetchedAt: cached.fetchedAt,
+      expiresAt: new Date(fetchedAt + rainCacheMaxAgeMs).toISOString(),
+      cacheHit: true,
+      stationCount: cached.data.length,
+    }, `public, max-age=${Math.max(1, Math.ceil((fetchedAt + rainCacheMaxAgeMs - now) / 1000))}`);
+  } catch (error) {
+    console.error('雨量快取內容無效', error instanceof Error ? error.name : 'unknown');
+    return null;
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -225,9 +267,27 @@ export default {
       if (url.pathname === '/api/bus/stops') keyUrl.searchParams.set('_schema', '2');
       const key = new Request(keyUrl.toString(), { method: 'GET' });
       const hit = await cache.match(key);
-      if (hit) return hit;
+      if (hit) {
+        if (url.pathname !== chatGptRainPath) return hit;
+        const fresh = await freshRainCache(hit, Date.now());
+        if (fresh) return fresh;
+        await cache.delete(key);
+      }
       const result = await api(url, env);
-      const response = Response.json({ data: result.data, fetchedAt: new Date().toISOString() }, {
+      const fetchedAt = new Date();
+      if (url.pathname === chatGptRainPath) {
+        const data = Array.isArray(result.data) ? result.data : [];
+        const response = rainDownloadResponse({
+          data,
+          fetchedAt: fetchedAt.toISOString(),
+          expiresAt: new Date(fetchedAt.valueOf() + result.ttl * 1000).toISOString(),
+          cacheHit: false,
+          stationCount: data.length,
+        }, `public, max-age=${result.ttl}`);
+        ctx.waitUntil(cache.put(key, response.clone()));
+        return response;
+      }
+      const response = Response.json({ data: result.data, fetchedAt: fetchedAt.toISOString() }, {
         headers: { 'Cache-Control': `public, max-age=${result.ttl}`, 'X-Content-Type-Options': 'nosniff' },
       });
       ctx.waitUntil(cache.put(key, response.clone()));

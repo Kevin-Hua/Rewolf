@@ -1,0 +1,165 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rewolf Taiwan Rainfall API",
+    "version": "0.2.0",
+    "description": "Current rainfall observations from Central Weather Administration automatic rain stations in Taiwan. Data is cached for 10 minutes."
+  },
+  "servers": [
+    {
+      "url": "https://rewolf.36120312.xyz",
+      "description": "Production"
+    }
+  ],
+  "paths": {
+    "/api/chatgpt/rain": {
+      "get": {
+        "operationId": "getTaiwanRainStatus",
+        "summary": "Download current rainfall status for every station",
+        "description": "Returns normalized current rainfall observations as a downloadable JSON file. A cached response is used when it is younger than 10 minutes; otherwise fresh data is requested from CWA.",
+        "responses": {
+          "200": {
+            "description": "Current rain status for all available stations",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Requests a download named taiwan-rain-status.json.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Cache": {
+                "description": "HIT when the 10-minute cache was used, otherwise MISS.",
+                "schema": {
+                  "type": "string",
+                  "enum": ["HIT", "MISS"]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RainDownload"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "RainDownload": {
+        "type": "object",
+        "required": ["data", "fetchedAt", "expiresAt", "cacheHit", "stationCount"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RainStation"
+            }
+          },
+          "fetchedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time the data was retrieved from CWA."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time the cached data ceases to be fresh."
+          },
+          "cacheHit": {
+            "type": "boolean",
+            "description": "Whether this response came from the 10-minute cache."
+          },
+          "stationCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "RainStation": {
+        "type": "object",
+        "required": ["id", "name", "lat", "lon", "county", "town", "observedAt", "amounts"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "lat": {
+            "type": ["number", "null"]
+          },
+          "lon": {
+            "type": ["number", "null"]
+          },
+          "county": {
+            "type": "string"
+          },
+          "town": {
+            "type": "string"
+          },
+          "observedAt": {
+            "type": "string"
+          },
+          "amounts": {
+            "type": "object",
+            "properties": {
+              "10 分鐘": {
+                "type": ["number", "null"]
+              },
+              "1 小時": {
+                "type": ["number", "null"]
+              },
+              "3 小時": {
+                "type": ["number", "null"]
+              },
+              "6 小時": {
+                "type": ["number", "null"]
+              },
+              "12 小時": {
+                "type": ["number", "null"]
+              },
+              "24 小時": {
+                "type": ["number", "null"]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "responses": {
+      "UpstreamError": {
+        "description": "The CWA service is unavailable, rate limited, or not configured.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

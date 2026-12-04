@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 describe('Workers API', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.resetModules();
   });
@@ -35,6 +37,80 @@ describe('Workers API', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain('test-secret');
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('downloads ChatGPT rain data and reuses a cache entry younger than 10 minutes', async () => {
+    const now = new Date('2026-12-04T10:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const fetch = vi.fn(async () => Response.json({ records: { Station: [{
+      StationId: 'A', StationName: '測站', ObsTime: { DateTime: '2026-12-04T17:59:00+08:00' },
+      GeoInfo: {}, RainfallElement: { Past10Min: { Precipitation: 1.5 } },
+    }] } }));
+    const saved = new Map<string, Response>();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async (key: Request) => saved.get(key.url)?.clone(),
+      put: async (key: Request, response: Response) => { saved.set(key.url, response); },
+      delete: async (key: Request) => saved.delete(key.url),
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil(promise: Promise<unknown>) { pending.push(promise); } };
+    const env = { CWA_API_KEY: 'test-secret' };
+    const first = await worker.fetch(new Request('https://example.test/api/chatgpt/rain'), env, ctx);
+    await Promise.all(pending);
+    vi.setSystemTime(new Date(now.valueOf() + 9 * 60_000));
+    const second = await worker.fetch(new Request('https://example.test/api/chatgpt/rain'), env, ctx);
+    expect(first.headers.get('Content-Disposition')).toBe('attachment; filename="taiwan-rain-status.json"');
+    expect(first.headers.get('X-Cache')).toBe('MISS');
+    expect(second.headers.get('X-Cache')).toBe('HIT');
+    expect(await first.json()).toMatchObject({
+      stationCount: 1,
+      cacheHit: false,
+      fetchedAt: now.toISOString(),
+      expiresAt: new Date(now.valueOf() + 10 * 60_000).toISOString(),
+      data: [{ id: 'A', amounts: { '10 分鐘': 1.5 } }],
+    });
+    expect(await second.json()).toMatchObject({ stationCount: 1, cacheHit: true, fetchedAt: now.toISOString() });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes ChatGPT rain data once the cache reaches 10 minutes', async () => {
+    const fetchedAt = '2026-12-04T09:50:00.000Z';
+    const stale = new Response(JSON.stringify({
+      data: [{ id: 'old' }], fetchedAt, expiresAt: '2026-12-04T10:00:00.000Z',
+      cacheHit: false, stationCount: 1,
+    }));
+    const cacheDelete = vi.fn(async () => true);
+    const fetch = vi.fn(async () => Response.json({ records: { Station: [{
+      StationId: 'new', StationName: '新測站', GeoInfo: {}, RainfallElement: {},
+    }] } }));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-04T10:00:00.000Z'));
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async () => stale.clone(),
+      put: async () => {},
+      delete: cacheDelete,
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain'),
+      { CWA_API_KEY: 'test-secret' }, { waitUntil() {} });
+    expect(cacheDelete).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await response.json()).toMatchObject({ stationCount: 1, cacheHit: false, data: [{ id: 'new' }] });
+  });
+
+  it('documents the downloadable rain endpoint for ChatGPT Actions', () => {
+    const schema = JSON.parse(readFileSync(new URL('../public/openapi.json', import.meta.url), 'utf8'));
+    expect(schema.openapi).toBe('3.1.0');
+    expect(schema.servers[0].url).toBe('https://rewolf.36120312.xyz');
+    expect(schema.paths['/api/chatgpt/rain'].get).toMatchObject({
+      operationId: 'getTaiwanRainStatus',
+      responses: { 200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/RainDownload' } } } } },
+    });
+    expect(schema.info.description).toContain('10 minutes');
   });
 
   it('reuses a city route response regardless of irrelevant query parameters', async () => {
