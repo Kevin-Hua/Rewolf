@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rewolf Taiwan Rainfall API",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "description": "Current rainfall observations from Central Weather Administration automatic rain stations in Taiwan. Data is cached for 10 minutes."
   },
   "servers": [
@@ -12,6 +12,48 @@
     }
   ],
   "paths": {
+    "/api/chatgpt/rain/stations": {
+      "get": {
+        "operationId": "searchTaiwanRainStations",
+        "summary": "Find CWA station IDs by name or location",
+        "description": "Search station names, IDs, counties or towns before requesting rainfall with getTaiwanRainStatus. Returns up to 50 compact matches. If truncated is true, refine q with a more specific name or location. Uses the shared 10-minute CWA cache.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "Partial station name, ID, county or town in Chinese, e.g. 臺北 or 中正區. Matching ignores letter case and treats 台 and 臺 as equivalent.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "example": "臺北"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching station IDs and locations, or an empty stations array when no matches exist.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RainStationSearch" }
+              }
+            }
+          },
+          "400": {
+            "description": "q is missing, blank, longer than 80 characters, contains control characters, or is repeated.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "429": { "$ref": "#/components/responses/UpstreamError" },
+          "502": { "$ref": "#/components/responses/UpstreamError" },
+          "503": { "$ref": "#/components/responses/UpstreamError" }
+        }
+      }
+    },
     "/api/chatgpt/rain": {
       "get": {
         "operationId": "getTaiwanRainStatus",
@@ -22,7 +64,7 @@
             "name": "stationID",
             "in": "query",
             "required": false,
-            "description": "Exact, case-sensitive CWA station ID. Provide this for ChatGPT Actions to receive only one station. Omit only for the all-station download.",
+            "description": "Exact, case-sensitive CWA station ID from searchTaiwanRainStations. Provide this for ChatGPT Actions to receive only one station. Omit only for the all-station download.",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9-]{1,30}$"
@@ -87,6 +129,45 @@
   },
   "components": {
     "schemas": {
+      "RainStationSearch": {
+        "type": "object",
+        "required": ["stations", "totalMatches", "truncated", "fetchedAt", "expiresAt", "cacheHit"],
+        "properties": {
+          "stations": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "county", "town"],
+              "properties": {
+                "id": { "type": "string", "description": "Use this exact value as stationID in getTaiwanRainStatus." },
+                "name": { "type": "string" },
+                "county": { "type": "string" },
+                "town": { "type": "string" }
+              }
+            }
+          },
+          "totalMatches": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of matches before limiting the returned stations to 50."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "When true, refine the search to see more specific matches."
+          },
+          "fetchedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time the shared station dataset was fetched from CWA, not a station observation time."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cacheHit": { "type": "boolean" }
+        }
+      },
       "RainDownload": {
         "type": "object",
         "required": ["data", "fetchedAt", "expiresAt", "cacheHit", "stationCount"],

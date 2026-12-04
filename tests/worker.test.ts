@@ -217,6 +217,132 @@ describe('Workers API', () => {
     expect(put).not.toHaveBeenCalled();
   });
 
+  it('finds station IDs by name, location or ID and shares the full cache with rainfall queries', async () => {
+    const fetch = vi.fn(async () => Response.json({ records: { Station: [
+      { StationId: '466920', StationName: '臺北', GeoInfo: { CountyName: '臺北市', TownName: '中正區' } },
+      { StationId: 'C1I230', StationName: '九份二山', GeoInfo: { CountyName: '南投縣', TownName: '國姓鄉' } },
+      { StationId: '466900', StationName: '淡水', GeoInfo: { CountyName: '新北市', TownName: '淡水區' } },
+    ] } }));
+    const saved = new Map<string, Response>();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async (key: Request) => saved.get(key.url)?.clone(),
+      put: async (key: Request, response: Response) => { saved.set(key.url, response); },
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil(promise: Promise<unknown>) { pending.push(promise); } };
+    const base = 'https://example.test/api/chatgpt/rain';
+    const first = await worker.fetch(new Request(`${base}/stations?q=${encodeURIComponent('台北')}`),
+      { CWA_API_KEY: 'test-secret' }, ctx);
+    await Promise.all(pending);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(first.headers.has('Content-Disposition')).toBe(false);
+    const body = await first.json();
+    expect(body).toMatchObject({ totalMatches: 1, truncated: false, cacheHit: false });
+    expect(body.stations).toEqual([{ id: '466920', name: '臺北', county: '臺北市', town: '中正區' }]);
+    const rain = await worker.fetch(new Request(`${base}?stationID=${body.stations[0].id}`), {}, ctx);
+    expect(await rain.json()).toMatchObject({
+      data: [{ id: '466920', name: '臺北' }], stationCount: 1, cacheHit: true, fetchedAt: body.fetchedAt,
+    });
+    for (const [query, expected] of [
+      ['  南投  ', ['C1I230']], ['國姓', ['C1I230']], ['c1i', ['C1I230']],
+      ['淡水', ['466900']], ['NO-MATCH', []],
+    ] as const) {
+      const response = await worker.fetch(new Request(`${base}/stations?q=${encodeURIComponent(query)}`), {}, ctx);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('X-Cache')).toBe('HIT');
+      const result = await response.json();
+      expect(result.stations.map((station: { id: string }) => station.id)).toEqual(expected);
+      expect(result).toMatchObject({
+        totalMatches: expected.length, truncated: false, cacheHit: true,
+        fetchedAt: body.fetchedAt, expiresAt: body.expiresAt,
+      });
+    }
+    const full = await worker.fetch(new Request(base), {}, ctx);
+    expect(full.headers.get('Content-Disposition')).toContain('attachment');
+    expect(await full.json()).toMatchObject({ stationCount: 3, cacheHit: true });
+    expect([...saved.keys()]).toEqual([base]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([50, 51])('bounds compact station search results with explicit truncation for %i matches', async count => {
+    const data = Array.from({ length: count }, (_, index) => ({
+      id: `TEST${index}`, name: `測站${index}`, county: '臺北市', town: '中正區',
+      amounts: { '10 分鐘': 0 }, observedAt: new Date().toISOString(),
+    }));
+    vi.stubGlobal('caches', { default: { match: async () => Response.json({
+      data, fetchedAt: new Date().toISOString(), stationCount: count,
+    }) } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request(`https://example.test/api/chatgpt/rain/stations?q=${encodeURIComponent('臺北')}`),
+      {}, { waitUntil() {} });
+    expect(response.status).toBe(200);
+    const content = await response.text();
+    expect(content.length).toBeLessThan(100_000);
+    const body = JSON.parse(content);
+    expect(body.totalMatches).toBe(count);
+    expect(body.truncated).toBe(count > 50);
+    expect(body.stations).toHaveLength(50);
+    expect(body.stations[0]).toEqual({ id: 'TEST0', name: '測站0', county: '臺北市', town: '中正區' });
+  });
+
+  it.each(['', '?q=', '?q=%20', `?q=${'A'.repeat(81)}`, '?q=A&q=B', '?q=foo%00bar', '?q=foo%0Abar'])(
+    'rejects invalid station searches before cache access (%s)',
+    async query => {
+      const fetch = vi.fn();
+      const match = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      vi.stubGlobal('caches', { default: { match } });
+      const worker = (await import('../src/worker/index')).default;
+      const response = await worker.fetch(new Request(`https://example.test/api/chatgpt/rain/stations${query}`),
+        {}, { waitUntil() {} });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toHaveProperty('error');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(match).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refreshes an expired shared dataset when searching for stations', async () => {
+    const fetchedAt = new Date(Date.now() - 600_000).toISOString();
+    const fetch = vi.fn(async () => Response.json({ records: { Station: [
+      { StationId: '466920', StationName: '臺北', GeoInfo: { CountyName: '臺北市', TownName: '中正區' } },
+    ] } }));
+    const put = vi.fn(async (_key: Request, _response: Response) => {});
+    const cacheDelete = vi.fn(async () => true);
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('caches', { default: {
+      match: async () => Response.json({ data: [], fetchedAt, stationCount: 0 }),
+      put, delete: cacheDelete,
+    } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain/stations?q=466920'),
+      { CWA_API_KEY: 'test-secret' }, { waitUntil() {} });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ stations: [{ id: '466920' }], totalMatches: 1, cacheHit: false });
+    expect(cacheDelete).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(put).toHaveBeenCalledOnce();
+    const [key, cached] = put.mock.calls[0];
+    expect(key.url).toBe('https://example.test/api/chatgpt/rain');
+    expect(await cached.json()).toMatchObject({ data: [{ id: '466920', amounts: expect.any(Object) }], stationCount: 1 });
+  });
+
+  it('returns a non-cacheable error when station search cannot fetch an unconfigured CWA source', async () => {
+    const put = vi.fn();
+    vi.stubGlobal('caches', { default: { match: async () => undefined, put } });
+    const worker = (await import('../src/worker/index')).default;
+    const response = await worker.fetch(new Request('https://example.test/api/chatgpt/rain/stations?q=466920'),
+      {}, { waitUntil() {} });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: '尚未設定 CWA API Key。' });
+    expect(put).not.toHaveBeenCalled();
+  });
+
   it('documents the downloadable rain endpoint for ChatGPT Actions', () => {
     const schema = JSON.parse(readFileSync(new URL('../public/openapi.json', import.meta.url), 'utf8'));
     expect(schema.openapi).toBe('3.1.0');
@@ -232,6 +358,15 @@ describe('Workers API', () => {
     expect(schema.paths['/api/chatgpt/rain'].get).toMatchObject({
       responses: { 200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/RainDownload' } } } } },
     });
+    expect(schema.paths['/api/chatgpt/rain/stations'].get).toMatchObject({
+      operationId: 'searchTaiwanRainStations',
+      parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 80 } }],
+      responses: {
+        200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/RainStationSearch' } } } },
+        400: { description: expect.any(String) },
+      },
+    });
+    expect(schema.components.schemas.RainStationSearch.properties.stations.maxItems).toBe(50);
     expect(schema.info.description).toContain('10 minutes');
   });
 

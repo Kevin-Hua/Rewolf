@@ -197,7 +197,8 @@ async function api(url: URL, env: Env): Promise<{ data: unknown; ttl: number }> 
       return { data: metroTrains(data), ttl: 60 };
     }
     case '/api/rain':
-    case '/api/chatgpt/rain': {
+    case '/api/chatgpt/rain':
+    case '/api/chatgpt/rain/stations': {
       return { data: rainStations(await cwa(env)), ttl: 600 };
     }
     default: throw new ApiError(404, '找不到資料端點。');
@@ -217,7 +218,29 @@ const tdxPaths = new Set([
   '/api/bus/routes', '/api/bus/stops', '/api/metro/stations', '/api/metro/live',
 ]);
 const chatGptRainPath = '/api/chatgpt/rain';
+const rainStationSearchPath = '/api/chatgpt/rain/stations';
 const rainCacheMaxAgeMs = 600_000;
+
+function rainStationSearchResponse(payload: CachedRainPayload, cacheControl: string, query: string): Response {
+  const normalize = (value: string) => value.replace(/台/g, '臺').toLowerCase();
+  const term = normalize(query);
+  const matches = payload.data.map(obj).filter(station =>
+    [station.id, station.name, station.county, station.town].some(value => normalize(text(value)).includes(term)));
+  const stations = matches.slice(0, 50).map(station => ({
+    id: text(station.id), name: text(station.name), county: text(station.county), town: text(station.town),
+  }));
+  return Response.json({
+    stations, totalMatches: matches.length, truncated: matches.length > stations.length,
+    fetchedAt: payload.fetchedAt, expiresAt: payload.expiresAt, cacheHit: payload.cacheHit,
+  }, {
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': cacheControl,
+      'X-Cache': payload.cacheHit ? 'HIT' : 'MISS',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
 
 function rainDownloadResponse(payload: CachedRainPayload, cacheControl: string, stationId: string | null = null): Response {
   const data = stationId === null ? payload.data : payload.data.filter(station => obj(station).id === stationId);
@@ -260,13 +283,19 @@ export default {
       if (request.method !== 'GET') throw new ApiError(405, '只支援 GET 請求。');
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/api/')) throw new ApiError(404, '找不到頁面。');
+      const isRainSearch = url.pathname === rainStationSearchPath;
+      const isChatGptRain = isRainSearch || url.pathname === chatGptRainPath;
+      const query = isRainSearch ? (url.searchParams.get('q') ?? '').trim() : null;
+      if (query !== null && (!query || query.length > 80 || /[\x00-\x1f\x7f]/.test(query) || url.searchParams.getAll('q').length !== 1)) {
+        throw new ApiError(400, '請提供 1 至 80 字元的測站搜尋條件 q，且不可重複指定。');
+      }
       const stationId = url.pathname === chatGptRainPath ? url.searchParams.get('stationID') : null;
       if (stationId !== null && (!/^[A-Za-z0-9-]{1,30}$/.test(stationId) || url.searchParams.getAll('stationID').length !== 1)) {
         throw new ApiError(400, '雨量站代碼無效。');
       }
       if (tdxPaths.has(url.pathname)) credentials(env);
       const cache = (caches as CacheStorage & { readonly default: Cache }).default;
-      const keyUrl = new URL(url.origin + url.pathname);
+      const keyUrl = new URL(url.origin + (isRainSearch ? chatGptRainPath : url.pathname));
       for (const name of cacheParams[url.pathname] ?? []) {
         const value = url.searchParams.get(name);
         if (value !== null) keyUrl.searchParams.set(name, value);
@@ -275,17 +304,19 @@ export default {
       const key = new Request(keyUrl.toString(), { method: 'GET' });
       const hit = await cache.match(key);
       if (hit) {
-        if (url.pathname !== chatGptRainPath) return hit;
+        if (!isChatGptRain) return hit;
         const fresh = await freshRainCache(hit, Date.now());
         if (fresh) {
           const remaining = Math.max(0, Math.floor((Date.parse(fresh.expiresAt) - Date.now()) / 1000));
-          return rainDownloadResponse(fresh, `public, max-age=${remaining}`, stationId);
+          const cacheControl = `public, max-age=${remaining}`;
+          return query === null ? rainDownloadResponse(fresh, cacheControl, stationId)
+            : rainStationSearchResponse(fresh, cacheControl, query);
         }
         await cache.delete(key);
       }
       const result = await api(url, env);
       const fetchedAt = new Date();
-      if (url.pathname === chatGptRainPath) {
+      if (isChatGptRain) {
         if (!Array.isArray(result.data)) throw new ApiError(502, '來源資料格式不符。');
         const payload: CachedRainPayload = {
           data: result.data,
@@ -297,6 +328,7 @@ export default {
         const cacheControl = `public, max-age=${result.ttl}`;
         const response = rainDownloadResponse(payload, cacheControl);
         ctx.waitUntil(cache.put(key, response.clone()));
+        if (query !== null) return rainStationSearchResponse(payload, cacheControl, query);
         return stationId === null ? response : rainDownloadResponse(payload, cacheControl, stationId);
       }
       const response = Response.json({ data: result.data, fetchedAt: fetchedAt.toISOString() }, {
