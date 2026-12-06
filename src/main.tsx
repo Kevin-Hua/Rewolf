@@ -46,7 +46,7 @@ function App() {
   return <div className="app">
     <header className="header">
       <a href="/" className="brand" onClick={e => { e.preventDefault(); navigate('home'); }}>
-        <img src="/rewolf-logo.png" alt="" /><span>REWOLF<small>PROJECTS</small></span>
+        <img src="/rewolf-logo.svg" alt="" /><span>REWOLF<small>PROJECTS</small></span>
       </a>
       <nav aria-label="主要導覽">
         <a href="/" aria-current={page === 'home' ? 'page' : undefined} onClick={e => { e.preventDefault(); navigate('home'); }}>首頁</a>
